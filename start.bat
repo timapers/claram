@@ -1,15 +1,5 @@
 @echo off
 setlocal
-
-rem League runs as administrator. Windows only lets a program see your keys and clicks while
-rem League has focus if that program runs as administrator too. So: ask for it once here.
-net session >nul 2>&1
-if %errorlevel%==0 goto elevated
-echo Asking for administrator rights, so the hotkeys also work while League has focus...
-powershell -NoProfile -Command "try { Start-Process -FilePath '%~f0' -Verb RunAs -ErrorAction Stop; exit 0 } catch { exit 1 }"
-if %errorlevel%==0 exit /b
-echo No administrator rights: the hotkeys will only work while League does not have focus.
-:elevated
 cd /d "%~dp0"
 
 where py >nul 2>nul

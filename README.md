@@ -89,10 +89,7 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
    The coach uses it in the background (`claude -p`).
 4. Set League to **Borderless**: Settings → Video → Window Mode → Borderless.
    In Fullscreen no overlay can draw on top of the game.
-5. Double-click **`start.bat`** and allow the administrator prompt. League runs as
-   administrator, and Windows only passes your hotkeys and clicks to the coach while League
-   has focus if the coach runs as administrator too. The first time it installs everything
-   (about 1 minute).
+5. Double-click **`start.bat`**. The first time it installs everything (about 1 minute).
 
 Update later with `git pull`.
 

@@ -15,6 +15,7 @@ MUTED = "#8a8f98"
 GOOD = "#4fb37a"
 WARN = "#d9a43b"
 ERR = "#d9534f"
+ITEM = "#f0d68f"     # item names: light gold, like item names in the League shop
 CLAUDE = "#d97757"   # Claude orange, for the logo next to the title
 
 
@@ -95,7 +96,7 @@ class Overlay:
                       spacing1=1, spacing3=1)
         txt.tag_configure("head", foreground=GOLD, font=self.f_head, spacing1=4)
         txt.tag_configure("rank", foreground=MUTED, font=self.f_bold)
-        txt.tag_configure("name", foreground=TEXT, font=self.f_bold)
+        txt.tag_configure("name", foreground=ITEM, font=self.f_bold)
         txt.tag_configure("reason", foreground=MUTED, font=self.f_small)
         txt.tag_configure("sell", foreground=ERR, font=self.f_small)
         for rating, color in (("good", GOOD), ("ok", WARN), ("bad", ERR)):
