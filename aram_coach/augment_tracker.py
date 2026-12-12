@@ -39,6 +39,7 @@ ROUND_TIMEOUT_S = 150.0  # open scherm zonder herkende keuze
 class Card:
     name: str
     x: float              # midden van de kaart, fractie van de uitsnede (0 = links)
+    random: bool = False  # geeft een willekeurige andere augment (resultaat in de chat)
 
 
 @dataclass
@@ -79,6 +80,7 @@ class AugmentTracker:
         self.owned: list[str] = []     # wat je echt koos (of "onbekend")
         self.round: Round | None = None
         self.last_changes: list[float] = []
+        self.last_pick_random = False  # laatste keuze gaf een willekeurige augment
 
     # -- rondes --------------------------------------------------------------
     def open_round(self, level: int, cards: list[Card], shot: Shot, top: float = 0.2,
@@ -111,10 +113,18 @@ class AugmentTracker:
 
     def record_pick(self, index: int) -> str:
         assert self.round is not None
-        name = self.round.cards[index].name
-        self.owned.append(name)
+        card = self.round.cards[index]
+        self.owned.append(card.name)
+        self.last_pick_random = card.random
         self.round = None
-        return name
+        return card.name
+
+    def replace_last(self, old: str, new: str) -> None:
+        """Een willekeurige augment werd X: vervang de kaartnaam door wat je echt kreeg."""
+        for i in range(len(self.owned) - 1, -1, -1):
+            if self.owned[i] == old:
+                self.owned[i] = new
+                return
 
     def record_unknown_pick(self) -> None:
         self.owned.append("onbekend")

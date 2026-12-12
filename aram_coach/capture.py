@@ -61,6 +61,25 @@ def grab_center(monitor: int = 1) -> Shot:
     return Shot(img, region["left"], region["top"])
 
 
+# Standaardplek van de chat: linksonder (ruim genomen, je kan hem verplaatst hebben).
+CHAT_CROP = (0.0, 0.45, 0.42, 0.97)
+
+
+def grab_chat(monitor: int = 1) -> bytes:
+    """JPEG van het chatgebied linksonder."""
+    import mss
+
+    with mss.mss() as sct:
+        mon = sct.monitors[min(monitor, len(sct.monitors) - 1)]
+        w, h = mon["width"], mon["height"]
+        region = {"left": mon["left"] + int(w * CHAT_CROP[0]), "top": mon["top"] + int(h * CHAT_CROP[1]),
+                  "width": int(w * CHAT_CROP[2]) - int(w * CHAT_CROP[0]),
+                  "height": int(h * CHAT_CROP[3]) - int(h * CHAT_CROP[1])}
+        raw = sct.grab(region)
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+    return Shot(img, region["left"], region["top"]).jpeg()
+
+
 def changed_fraction(before: Image.Image, after: Image.Image, x0: float, x1: float,
                      y0: float = 0.0, y1: float = 1.0) -> float:
     """Deel van de pixels in het vak [x0..x1] x [y0..y1] (fracties) dat duidelijk veranderde."""

@@ -13,8 +13,8 @@ CONFIG_PATH = Path(os.environ.get("ARAM_COACH_CONFIG", ROOT / "config.json"))
 @dataclass
 class Config:
     # Claude (via Claude Code, ingelogd met je Claude-abonnement)
-    claude_model: str = "opus"           # opus of sonnet (sonnet verbruikt minder van je limiet)
-    effort: str = "low"                  # low = snelst; medium/high = grondiger maar trager
+    claude_model: str = "sonnet"         # sonnet (zuiniger) of opus
+    effort: str = "medium"               # low = snelst; medium = standaard; high = grondiger maar trager
     claude_path: str = ""                # leeg = automatisch zoeken
 
     # Game

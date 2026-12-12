@@ -29,6 +29,7 @@ RATINGS = ("good", "ok", "bad")   # groen = nemen, geel = waarschijnlijk rerolle
 class AugmentPick(Pick):
     x: float               # midden van de kaart in de screenshot, 0 = links, 1 = rechts
     rating: str = "ok"     # good / ok / bad
+    random_augment: bool = False  # geeft een willekeurige andere augment (resultaat in de chat)
     rerolled: bool = False  # deze kaart werd al gererold (kan niet opnieuw)
 
 
@@ -38,6 +39,7 @@ class Advice(BaseModel):
     cards_bottom: float = 0.8   # onderkant van de kaarten (zonder reroll-knoppen)
     augments: list[AugmentPick]
     items: list[Pick]
+    gained_augment: str = ""  # augment die de chat meldt na een willekeurige augment
 
 
 class AdviceError(Exception):
@@ -56,8 +58,9 @@ SCHEMA = {
                 "type": "object",
                 "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
                                "x": {"type": "number"},
-                               "rating": {"type": "string", "enum": list(RATINGS)}},
-                "required": ["name", "reason", "x", "rating"],
+                               "rating": {"type": "string", "enum": list(RATINGS)},
+                               "random_augment": {"type": "boolean"}},
+                "required": ["name", "reason", "x", "rating", "random_augment"],
                 "additionalProperties": False,
             },
         },
@@ -70,8 +73,9 @@ SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        "gained_augment": {"type": "string"},
     },
-    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items"],
+    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augment"],
     "additionalProperties": False,
 }
 
@@ -106,6 +110,11 @@ beter (waarschijnlijk rerollen);
   - "bad": past slecht, zeker rerollen.
   Meerdere kaarten mogen dezelfde rating hebben (bv. drie keer "good"). Bij de Headliner \
 Command Line (Hacked Rerolls) wordt een gererolde kaart een tier beter: wees dan strenger.
+- random_augment (per kaart): true als die kaart je een willekeurige andere augment geeft \
+(bv. een "roll" naar een willekeurige Prismatic, of een transmute). De game meldt dan in de \
+chat welke augment de speler kreeg. Anders false.
+- gained_augment: alleen als er een chat-screenshot meegestuurd wordt: de exacte naam van de \
+augment die de chat meldt dat de speler net kreeg. Anders een lege string.
 - items: (alleen als daarom gevraagd wordt) de volgende 3 items in koopvolgorde, \
 rekening houdend met wat de speler al heeft, zijn augments en de vijanden (bv. anti-heal \
 tegen veel healing, armor tegen veel AD, MR tegen veel AP, tenacity tegen veel CC). \
@@ -131,6 +140,11 @@ zwaar doorwegen.
 def _build_system(items: list[str], patch: str) -> str:
     item_block = "\n".join(items) if items else "(itemlijst niet beschikbaar; gebruik je eigen kennis)"
     return f"{SYSTEM_PROMPT}\nAlle afgewerkte items op ARAM (patch {patch}):\n{item_block}"
+
+
+def _image(jpeg: bytes) -> dict:
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                        "data": base64.standard_b64encode(jpeg).decode("ascii")}}
 
 
 class Advisor:
@@ -166,7 +180,8 @@ class Advisor:
 
     def _user_content(self, state: GameState, screenshot: bytes | None,
                       owned: list[str] | None = None,
-                      rerolled: list[int] | None = None) -> list[dict]:
+                      rerolled: list[int] | None = None,
+                      chat: tuple[bytes, str] | None = None) -> list[dict]:
         parts = [f"Gamestate:\n{state.summary()}",
                  "Augments die de speler al heeft: " + (", ".join(owned) if owned else "nog geen")
                  + (" ('onbekend' = gekozen maar niet herkend)" if owned and "onbekend" in owned else "")]
@@ -182,18 +197,26 @@ class Advisor:
                          "afgestemd op de augments die de speler al heeft.")
         content: list[dict] = []
         if screenshot:
-            content.append({"type": "image", "source": {
-                "type": "base64", "media_type": "image/jpeg",
-                "data": base64.standard_b64encode(screenshot).decode("ascii")}})
+            content.append(_image(screenshot))
+        if chat:
+            content.append(_image(chat[0]))
+            parts.append(f"{'Tweede' if screenshot else 'Enige'} afbeelding: de chat linksonder, "
+                         f"net nadat de speler '{chat[1]}' koos, een augment die een willekeurige "
+                         "augment geeft. Zet in gained_augment welke augment de chat meldt dat de "
+                         "speler kreeg (exacte naam), of een lege string als je het niet ziet. "
+                         "Gebruik die augment ook voor het itemadvies.")
         content.append({"type": "text", "text": "\n\n".join(parts)})
         return content
 
     def advise(self, state: GameState, screenshot: bytes | None,
-               owned: list[str] | None = None, rerolled: list[int] | None = None) -> Advice:
+               owned: list[str] | None = None, rerolled: list[int] | None = None,
+               chat: tuple[bytes, str] | None = None) -> Advice:
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None)
+            if chat:
+                advice.gained_augment = "Testprismatic"
         else:
-            advice = self._call_claude_code(state, screenshot, owned, rerolled)
+            advice = self._call_claude_code(state, screenshot, owned, rerolled, chat)
         advice.augments = advice.augments[:4]
         for pick in advice.augments:
             if pick.rating not in RATINGS:
@@ -226,7 +249,8 @@ class Advisor:
         return path
 
     def _call_claude_code(self, state: GameState, screenshot: bytes | None,
-                          owned: list[str] | None, rerolled: list[int] | None = None) -> Advice:
+                          owned: list[str] | None, rerolled: list[int] | None = None,
+                          chat: tuple[bytes, str] | None = None) -> Advice:
         """Eén niet-interactieve Claude Code-call (`claude -p`), ingelogd met je abonnement.
 
         Geen tools, geen sessiegeschiedenis, geen projectinstellingen: alleen deze vraag.
@@ -241,7 +265,7 @@ class Advisor:
             "--setting-sources", "",
         ]
         message = {"type": "user", "message": {
-            "role": "user", "content": self._user_content(state, screenshot, owned, rerolled)}}
+            "role": "user", "content": self._user_content(state, screenshot, owned, rerolled, chat)}}
         # Zonder deze variabelen gebruikt Claude Code je abonnement i.p.v. API-tegoed.
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
         workdir = Path(__file__).resolve().parent.parent / "cache"
@@ -297,7 +321,8 @@ def _fake_advice(state: GameState, with_cards: bool) -> Advice:
     time.sleep(1.0)
     augments = [AugmentPick(name="Testaugment A", reason="past bij je kit", x=0.5, rating="good"),
                 AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2, rating="ok"),
-                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, rating="bad")
+                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, rating="bad",
+                            random_augment=True)
                 ] if with_cards else []
     items = [] if with_cards else [
         Pick(name="Mercury's Treads", reason=f"eerst: {len(state.enemies)} vijanden met CC"),

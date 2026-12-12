@@ -46,6 +46,7 @@ class App:
         self.resolving = False
         self.last_reopen_check = 0.0
         self.respawned_at = -1e9
+        self.pending_chat: tuple[bytes, str] | None = None  # chat na een willekeurige augment
 
         # Itemadvies hergebruiken zolang jouw items en die van de vijanden niet veranderen.
         self.last_item_key: tuple | None = None
@@ -203,8 +204,9 @@ class App:
             with self.track_lock:
                 r = self.tracker.round
                 rerolled = sorted(r.rerolled) if r is not None and jpeg else []
+                chat, self.pending_chat = self.pending_chat, None
             advice: Advice = self.advisor.advise(self.state or state, jpeg, list(self.tracker.owned),
-                                                 rerolled)
+                                                 rerolled, chat)
         except AdviceError as e:
             log.warning("Advies mislukt: %s", e)
             self._advice_failed(auto_augment, str(e))
@@ -219,9 +221,12 @@ class App:
         took = time.monotonic() - started
         u = self.advisor.last_usage
         log.info("Advies in %.1fs: kaarten=%s augments=%s items=%s | tokens in=%s cache=%s uit=%s",
-                 took, advice.cards_visible, [(p.name, round(p.x, 2)) for p in advice.augments],
+                 took, advice.cards_visible,
+                 [(p.name, round(p.x, 2), p.rating) + (("willekeurig",) if p.random_augment else ())
+                  for p in advice.augments],
                  [p.name for p in advice.items], u.get("input_tokens"),
                  u.get("cache_read_input_tokens"), u.get("output_tokens"))
+        gained = self._apply_gained(chat[1], advice.gained_augment.strip()) if chat else ""
         if advice.items:
             self.last_item_key = self._item_key(self.state or state)
             self.last_item_advice = advice.model_copy(
@@ -248,7 +253,7 @@ class App:
             self.post(self.overlay.set_status, "klaar", "ok")
             return
         self.post(self.overlay.show_advice, advice)
-        self.post(self.overlay.set_status, f"{took:.0f}s", "ok")
+        self.post(self.overlay.set_status, f"✓ {gained} · {took:.0f}s" if gained else f"{took:.0f}s", "ok")
 
     def _advice_failed(self, auto_augment: bool, message: str) -> None:
         with self.track_lock:
@@ -262,7 +267,7 @@ class App:
                     same_screen: bool) -> str | None:
         """Start het volgen van dit keuzescherm. Kijkt ook of je al koos/rerolde/verborg
         terwijl Claude nadacht."""
-        cards = [Card(p.name, p.x) for p in advice.augments]
+        cards = [Card(p.name, p.x, p.random_augment) for p in advice.augments]
         with self.track_lock:
             self.armed = False
             r = self.tracker.round
@@ -395,6 +400,24 @@ class App:
         st = self.state
         if st is None:
             return
+        with self.track_lock:
+            random_pick = self.tracker.last_pick_random and bool(self.tracker.owned)
+            self.tracker.last_pick_random = False
+            card = self.tracker.owned[-1] if random_pick else ""
+        if random_pick:
+            # De game meldt in de chat welke augment je kreeg: die lezen we mee met de volgende vraag.
+            time.sleep(1.5)
+            try:
+                jpeg = capture.grab_chat(self.cfg.monitor)
+                if self.cfg.save_screenshots:
+                    LOG_DIR.mkdir(exist_ok=True)
+                    (LOG_DIR / f"chat-{time.strftime('%H%M%S')}.jpg").write_bytes(jpeg)
+                with self.track_lock:
+                    self.pending_chat = (jpeg, card)
+                log.info("Willekeurige augment gekozen (%s): chat wordt gelezen", card)
+                self.post(self.overlay.set_status, "chat lezen…", "busy")
+            except Exception:
+                log.exception("Chat-screenshot mislukt")
         due = len([lv for lv in self.cfg.augment_levels if lv <= st.me.level])
         if not self.tracker.is_hidden() and len(self.tracker.owned) < due:
             time.sleep(1.0)
@@ -406,6 +429,16 @@ class App:
             return
         log.info("Itemadvies vragen met je augments: %s", self.tracker.owned_text())
         self.request_advice(with_screenshot=False, wait_s=10)
+
+    def _apply_gained(self, card: str, gained: str) -> str:
+        """Vervang de willekeurige augment door wat de chat meldt. Geeft die naam terug."""
+        if not gained or gained.lower() == card.lower():
+            log.info("Niet in de chat gevonden welke augment %s gaf", card)
+            return ""
+        with self.track_lock:
+            self.tracker.replace_last(card, f"{gained} (via {card})")
+        log.info("Via %s gekregen: %s (alle: %s)", card, gained, self.tracker.owned_text())
+        return gained
 
     def _announce_pick(self, name: str | None) -> None:
         log.info("Augment gekozen: %s (alle: %s)", name or "onbekend", self.tracker.owned_text())

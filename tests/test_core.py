@@ -234,3 +234,18 @@ def test_ratings_and_rerolled_marker():
         "Testaugment A": "good", "Testaugment B": "ok", "Testaugment C": "bad"}
     assert [p.name for p in a.augments if p.rerolled] == ["Testaugment C"]
     assert "positie 3e van links" in adv._user_content(make_state(), b"j", [], [2])[1]["text"]
+
+
+def test_random_augment_replaced_by_chat_result():
+    t = AugmentTracker()
+    shot = Shot(screen([1, 2, 3]), left=0, top=0)
+    t.open_round(3, [Card("Prismatic Roll", 0.3, random=True), Card("B", 0.5), Card("C", 0.7)],
+                 shot, top=0.15, bottom=0.85)
+    assert t.record_pick(0) == "Prismatic Roll" and t.last_pick_random
+    t.replace_last("Prismatic Roll", "Dual Wield (via Prismatic Roll)")
+    assert t.owned == ["Dual Wield (via Prismatic Roll)"]
+    adv = Advisor(Config(dry_run=True), [], "?")
+    a = adv.advise(make_state(), None, t.owned, chat=(b"jpeg", "Prismatic Roll"))
+    assert a.gained_augment == "Testprismatic" and a.items
+    content = adv._user_content(make_state(), None, t.owned, chat=(b"j", "Prismatic Roll"))
+    assert content[0]["type"] == "image" and "Prismatic Roll" in content[1]["text"]

@@ -168,14 +168,14 @@ class Overlay:
                 lines.append(parts)
         if advice.items:
             lines.append([("VOLGENDE ITEMS", "head")])
-            for pick in advice.items:
-                lines.append(self._pick("›", "rank", pick.name, pick.reason))
+            for i, pick in enumerate(advice.items, start=1):  # nummer = bouwvolgorde
+                lines.append(self._pick(f"{i}.", "rank", pick.name, pick.reason))
         self._render(lines)
 
     def collapse(self) -> None:
         """Na het respawnen: enkel het eerste itemadvies blijft staan, op één regel."""
         if self.last_items:
-            self._render([self._pick("›", "rank", self.last_items[0].name, "")])
+            self._render([self._pick("1.", "rank", self.last_items[0].name, "")])
         else:
             self._render([])
 

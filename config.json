@@ -1,6 +1,6 @@
 {
-  "claude_model": "opus",
-  "effort": "low",
+  "claude_model": "sonnet",
+  "effort": "medium",
 
   "overlay_x": 12,
   "overlay_y": 12,

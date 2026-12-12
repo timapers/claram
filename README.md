@@ -15,14 +15,19 @@ AUGMENTS  (links → rechts)
 De kaarten staan in dezelfde volgorde als op je scherm. **Groen** = goede keuze,
 **geel** = bruikbaar maar waarschijnlijk rerollen, **rood** = zeker rerollen. ★ = de beste kaart.
 
-Nadat je een augment kiest, krijg je de volgende 3 items in koopvolgorde, elk met waarom
-of wanneer:
+Nadat je een augment kiest, krijg je de volgende 3 items, genummerd in de volgorde waarin je
+ze bouwt, elk met waarom of wanneer:
 ```
 VOLGENDE ITEMS
-› Trinity Force  eerst: Sheen-effect versterkt je Spellblade Echo
-› Mortal Reminder  anti-heal tegen Soraka en Vladimir
-› Guardian Angel  als Zed je blijft oneshotten
+1. Trinity Force  eerst: Sheen-effect versterkt je Spellblade Echo
+2. Mortal Reminder  anti-heal tegen Soraka en Vladimir
+3. Guardian Angel  als Zed je blijft oneshotten
 ```
+
+Kies je een augment die een willekeurige andere augment geeft (bv. een roll naar een
+willekeurige Prismatic), dan leest de app de chat linksonder om te zien wat je kreeg (bv.
+"Dual Wield"). Die augment telt dan mee voor het itemadvies. Laat de chat daarvoor op zijn
+standaardplek linksonder staan.
 
 Zodra je terug leeft, krimpt de overlay tot één regel met het eerstvolgende item.
 
@@ -70,8 +75,8 @@ Zodra je terug leeft, krimpt de overlay tot één regel met het eerstvolgende it
 |---|---|
 | `overlay_x`, `overlay_y` | Positie in pixels (standaard linksboven) |
 | `overlay_width`, `font_size`, `overlay_opacity` | Grootte en doorzichtigheid |
-| `claude_model` | `opus` (standaard) of `sonnet` (verbruikt minder van je limiet) |
-| `effort` | `low` = snelst (standaard), `medium`/`high` = grondiger maar trager |
+| `claude_model` | `sonnet` (standaard, zuiniger) of `opus` |
+| `effort` | `low` = snelst, `medium` = standaard, `high` = grondiger maar trager |
 | `hotkey_analyze`, `hotkey_toggle` | F1 t/m F24 |
 | `augment_levels` | Levels met een keuzescherm |
 | `save_screenshots` | Bewaar de screenshots in `logs/` (handig bij problemen) |
@@ -86,7 +91,7 @@ Claude-app. Je verbruik zie je op claude.ai onder Settings → Usage.
   één systeemprompt die de hele game gelijk blijft. Claude Code cachet die, dus per vraag
   komt er maar ±2.500 tokens nieuw bij (gamestate + screenshot), plus ±600 tokens antwoord.
 - Ongeveer 6–12 vragen per game: 4 augmentschermen, rerolls, en itemadvies als er iets veranderde.
-- Zuiniger nodig? Zet `"claude_model": "sonnet"`.
+- Standaard `sonnet` op `medium`. Te traag? Zet `"effort": "low"`.
 - Is je limiet bereikt, dan toont de overlay "limiet van je abonnement bereikt".
 - Een `ANTHROPIC_API_KEY` op je pc wordt bewust genegeerd, zodat er nooit API-tegoed verbruikt wordt.
 
