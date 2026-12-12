@@ -79,6 +79,10 @@ class App:
         self.overlay.root.after(100, self._drain_ui)
 
     def run(self) -> None:
+        if not _is_admin():
+            log.warning("Not running as administrator: while League has focus, Windows hides your "
+                        "keys and clicks from the coach. Start it with start.bat (it asks for this).")
+            self.post(self.overlay.set_status, "start as admin for hotkeys in game", "error")
         keys_ok = start_hotkeys({
             self.cfg.hotkey_augments: lambda: self.request(AUGMENTS),
             self.cfg.hotkey_items: lambda: self.request(ITEMS),
@@ -462,6 +466,16 @@ class App:
         log.info("Augment choice deferred (screen hidden)")
         self.post(self.overlay.set_status, "choice deferred", "muted")
         self.post(self.overlay.collapse)
+
+
+def _is_admin() -> bool:
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return True
 
 
 def main() -> None:
