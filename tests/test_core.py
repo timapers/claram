@@ -179,10 +179,24 @@ def test_hide_and_reopen():
     assert t.is_open() and t.same_cards(["a", "B", "c"])
 
 
-def test_round_expires_as_unknown():
+def test_long_open_round_is_deferred_not_picked():
     t, _ = make_tracker()
     assert t.expire(t.round.opened_at + 1000)
-    assert t.owned == ["unknown"]
+    assert t.owned == [] and t.is_hidden()
+
+
+def test_card_at_uses_card_edges_from_screenshot():
+    t = AugmentTracker()
+    shot = Shot(screen([1, 2, 3]), left=0, top=0)
+    t.open_round(7, [Card("A", 0.3, left=0.22, right=0.38), Card("B", 0.5, left=0.42, right=0.58),
+                     Card("C", 0.7, left=0.62, right=0.78)], shot, top=0.15, bottom=0.85)
+    mid = H // 2
+    assert t.card_at(int(W * 0.23), mid) == 0
+    assert t.card_at(int(W * 0.40), mid) is None                        # gap between two cards
+    assert t.card_at(int(W * 0.57), mid) == 1
+    assert t.card_at(int(W * 0.85), mid) is None
+    assert t.cards_gone(thumb(_noise(99, (W, H))))
+    assert not t.cards_gone(thumb(screen([1, 2, 3])))
 
 
 def test_reroll_with_same_card_frame():

@@ -1,11 +1,12 @@
 """Keeps track of which augments you really pick, based on where you click.
 
 Per choice screen:
-1. Claude reads the cards and gives the horizontal position of each card (x, 0-1) and the
-   top/bottom of the cards.
+1. Claude reads the cards and gives the position of each card in the screenshot (centre and
+   left/right edge, 0-1) and the top/bottom of the cards.
 2. On a click we compare the screen just before and shortly after the click (locally, small
    grayscale images, no Claude call):
-   - every card column changed + click on a card    -> you picked that card;
+   - every card column changed + click inside a card -> you picked that card, but only if
+     the cards are still gone a moment later (not a passing animation);
    - every card column changed + click next to them -> you hid the screen (choice deferred);
    - one column changed                             -> that card was rerolled;
    - (almost) nothing changed                       -> the click did nothing.
@@ -32,7 +33,7 @@ REROLL_MIN = 0.12        # the changed column on a reroll (same frame: only icon
 OTHERS_MAX = 0.10        # the other columns stayed (almost) the same...
 OTHERS_RATIO = 3.0       # ...or changed at least 3x less than the rerolled card
 REOPEN_MAX = 0.25        # every column looks like the original again -> screen open again
-ROUND_TIMEOUT_S = 150.0  # open screen without a recognized pick
+ROUND_TIMEOUT_S = 150.0  # open screen without a recognized pick: treated as deferred
 
 
 @dataclass
@@ -41,6 +42,11 @@ class Card:
     x: float              # centre of the card, fraction of the crop (0 = left)
     random: bool = False  # grants a random other augment (result shows in the chat)
     effect: str = ""      # card text in short (e.g. which items a quest asks for)
+    left: float = -1.0    # edges of the card (fraction of the crop); -1 = unknown
+    right: float = -1.0
+
+    def has_edges(self) -> bool:
+        return 0.0 <= self.left < self.x < self.right <= 1.0
 
 
 @dataclass
@@ -105,11 +111,14 @@ class AugmentTracker:
         return self.round is not None and self.round.names() == {n.lower() for n in names}
 
     def expire(self, now: float | None = None) -> bool:
-        """Close an open screen whose pick we missed (hidden screens stay)."""
+        """An open screen without a recognized click for a long time: treat it as deferred.
+
+        Never counts as a pick: you may simply not have chosen yet. If you did pick, the next
+        choice screen (other cards) notes this one as "unknown".
+        """
         r = self.round
         if r and not r.hidden and (now or time.monotonic()) - r.opened_at > ROUND_TIMEOUT_S:
-            self.owned.append("unknown")
-            self.round = None
+            r.hidden = True
             return True
         return False
 
@@ -144,8 +153,21 @@ class AugmentTracker:
             self.round.opened_at = time.monotonic()
 
     # -- clicks --------------------------------------------------------------
+    def card_box(self, i: int) -> tuple[float, float]:
+        """Left and right edge of card i: as read from the screenshot, else estimated."""
+        r = self.round
+        assert r is not None
+        c = r.cards[i]
+        if c.has_edges():
+            return c.left, c.right
+        hw = r.half_width() * 1.45  # cards are ~85% of the spacing
+        return c.x - hw, c.x + hw
+
     def card_at(self, x: int, y: int) -> int | None:
-        """Index of the card you clicked, or None (next to it, reroll button, hide button...)."""
+        """Index of the card you clicked, or None (next to it, reroll button, hide button...).
+
+        Only a click inside the card itself counts: the area the screenshot showed it in.
+        """
         r = self.round
         if r is None:
             return None
@@ -153,16 +175,31 @@ class AugmentTracker:
         if not (r.top <= fy <= r.bottom):
             return None
         fx = (x - r.shot_left) / r.shot_width
-        best = min(range(len(r.cards)), key=lambda i: abs(r.cards[i].x - fx))
-        # click zone a bit wider than the comparison column (cards are ~85% of the spacing)
-        return best if abs(r.cards[best].x - fx) <= r.half_width() * 1.45 else None
+        for i in range(len(r.cards)):
+            left, right = self.card_box(i)
+            if left <= fx <= right:
+                return i
+        return None
 
     def column_changes(self, before: Image.Image, after: Image.Image) -> list[float]:
+        """Changed share per card, measured in the middle of each card (margin for inaccuracy)."""
         r = self.round
         assert r is not None
-        hw = r.half_width()
         y0, y1 = r.band()
-        return [changed_fraction(before, after, c.x - hw, c.x + hw, y0, y1) for c in r.cards]
+        out = []
+        for i, c in enumerate(r.cards):
+            left, right = self.card_box(i)
+            hw = min(c.x - left, right - c.x) * 0.7
+            out.append(changed_fraction(before, after, c.x - hw, c.x + hw, y0, y1))
+        return out
+
+    def cards_gone(self, now: Image.Image) -> bool:
+        """True if none of the cards of this screen are visible any more."""
+        if self.round is None:
+            return False
+        changes = self.column_changes(self.round.reference, now)
+        self.last_changes = [round(c, 2) for c in changes]
+        return min(changes) >= CLOSED_MIN
 
     def classify(self, before: Image.Image | None, after: Image.Image,
                  clicked: int | None) -> tuple[str | None, int | None]:

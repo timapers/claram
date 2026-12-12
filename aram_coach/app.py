@@ -119,7 +119,7 @@ class App:
 
         with self.track_lock:
             if self.tracker.expire(now):
-                log.info("Augment pick missed (no click recognized), noted as unknown")
+                log.info("Augment choice open for a while without a pick: treated as deferred")
         if self.was_dead and not state.me.is_dead:
             self.post(self.overlay.root.after, int(self.cfg.collapse_after_respawn_s * 1000),
                       self._collapse_if_alive)
@@ -266,7 +266,8 @@ class App:
                     same_screen: bool) -> str | None:
         """Start following this choice screen. Also checks whether you already picked,
         rerolled or hid it while Claude was thinking."""
-        cards = [Card(p.name, p.x, p.random_augment, p.effect) for p in advice.augments]
+        cards = [Card(p.name, p.x, p.random_augment, p.effect, p.left, p.right)
+                 for p in advice.augments]
         with self.track_lock:
             self.armed = False
             r = self.tracker.round
@@ -289,6 +290,11 @@ class App:
             result, card = self.tracker.classify(None, now, idx)
             log.info("Check after thinking: change per card %s -> %s",
                      self.tracker.last_changes, result or "screen unchanged")
+        if result == PICKED and not self._still_gone():
+            result, card = None, None
+        with self.track_lock:
+            if not self.tracker.is_open():
+                return None
             if result == PICKED:
                 self._announce_pick(self.tracker.record_pick(card))
             elif result == HIDDEN:
@@ -329,16 +335,23 @@ class App:
                     self.tracker.reopen()
                     log.info("Click on reopened augment choice %s", self.tracker.last_changes)
                     self.resolving = True
-                    target, args = self._resolve_click, (self.tracker.card_at(x, y), before)
+                    target, args = self._resolve_click, (self._card_clicked(x, y), before)
                 else:
                     self.resolving = True
                     target, args = self._check_reopened, ()
             elif self.tracker.is_open():
                 self.resolving = True
-                target, args = self._resolve_click, (self.tracker.card_at(x, y), before)
+                target, args = self._resolve_click, (self._card_clicked(x, y), before)
             else:
                 return
         threading.Thread(target=target, args=args, daemon=True).start()
+
+    def _card_clicked(self, x: int, y: int) -> int | None:
+        idx = self.tracker.card_at(x, y)
+        log.info("Click at %d,%d: %s", x, y,
+                 f"inside card {idx + 1} ({self.tracker.round.cards[idx].name})" if idx is not None
+                 else "not on a card")
+        return idx
 
     def _resolve_click(self, idx: int | None, before) -> None:
         try:
@@ -355,6 +368,8 @@ class App:
                              self.tracker.last_changes, result or "nothing")
                 if result:
                     break
+            if result == PICKED and not self._still_gone():
+                result = None
             if result == PICKED:
                 with self.track_lock:
                     name = self.tracker.record_pick(card)
@@ -374,6 +389,16 @@ class App:
             log.exception("Error while recognizing your click")
         finally:
             self.resolving = False
+
+    def _still_gone(self) -> bool:
+        """A pick only counts if the cards stay gone (not a passing animation or effect)."""
+        time.sleep(1.0)
+        now = capture.grab_center(self.cfg.monitor).thumb()
+        with self.track_lock:
+            gone = self.tracker.cards_gone(now)
+            log.info("Pick check 1s later: change per card %s -> %s", self.tracker.last_changes,
+                     "cards gone, pick confirmed" if gone else "cards still there, no pick")
+        return gone
 
     def _check_reopened(self) -> None:
         try:

@@ -32,6 +32,8 @@ RATINGS = ("good", "ok", "bad")   # green = take, yellow = probably reroll, red 
 
 class AugmentPick(Pick):
     x: float               # centre of the card in the screenshot, 0 = left, 1 = right
+    left: float = -1.0     # left edge of the card (fraction of the screenshot width)
+    right: float = -1.0    # right edge of the card
     rating: str = "ok"     # good / ok / bad
     random_augment: bool = False  # grants a random other augment (result shows in the chat)
     effect: str = ""              # short summary of the card text, with its conditions
@@ -63,10 +65,11 @@ SCHEMA = {
                 "type": "object",
                 "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
                                "x": {"type": "number"},
+                               "left": {"type": "number"}, "right": {"type": "number"},
                                "rating": {"type": "string", "enum": list(RATINGS)},
                                "random_augment": {"type": "boolean"},
                                "effect": {"type": "string"}},
-                "required": ["name", "reason", "x", "rating", "random_augment", "effect"],
+                "required": ["name", "reason", "x", "left", "right", "rating", "random_augment", "effect"],
                 "additionalProperties": False,
             },
         },
@@ -108,7 +111,8 @@ What you return
 - cards_visible: true only if the screenshot clearly shows augment cards to choose from.
 - augments: if cards are visible, ALL offered cards, best first, with the name exactly as \
 on the card. x = horizontal position of the centre of that card in the screenshot \
-(0 = left edge, 1 = right edge). Otherwise an empty list.
+(0 = left edge, 1 = right edge); left / right = the left and right edge of the card itself, \
+as precisely as you can (the player's clicks are matched to these). Otherwise an empty list.
 - cards_top / cards_bottom: vertical position of the top and bottom of the cards \
 themselves (without reroll or other buttons), as a fraction of the screenshot height \
 (0 = top, 1 = bottom). Without cards: 0 and 0.
@@ -374,9 +378,9 @@ def _ordinal(n: int) -> str:
 
 def _fake_advice(state: GameState, with_cards: bool) -> Advice:
     time.sleep(1.0)
-    augments = [AugmentPick(name="Testaugment A", reason="fits your kit", x=0.5, rating="good"),
-                AugmentPick(name="Testaugment B", reason="good vs their burst", x=0.2, rating="ok"),
-                AugmentPick(name="Testaugment C", reason="little synergy", x=0.8, rating="bad",
+    augments = [AugmentPick(name="Testaugment A", reason="fits your kit", x=0.5, left=0.42, right=0.58, rating="good"),
+                AugmentPick(name="Testaugment B", reason="good vs their burst", x=0.2, left=0.12, right=0.28, rating="ok"),
+                AugmentPick(name="Testaugment C", reason="little synergy", x=0.8, left=0.72, right=0.88, rating="bad",
                             random_augment=True, effect="get a random Prismatic")
                 ] if with_cards else []
     full = state.me.slots_used >= 6
