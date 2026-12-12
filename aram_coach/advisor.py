@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +17,7 @@ from pathlib import Path
 from pydantic import BaseModel, PrivateAttr
 
 from .champions import Champions
-from .items import item_names
+from .items import COMPONENT, item_names
 from .config import Config
 from .game_state import GameState
 
@@ -28,7 +30,8 @@ class Pick(BaseModel):
 
 
 class ItemPick(Pick):
-    sell: str = ""  # item to sell first to make room (only when the inventory is full)
+    sell: str = ""      # item to sell first to make room (only when the inventory is full)
+    buy_now: str = ""   # first item only: what the current gold buys towards it
 
 
 RATINGS = ("good", "ok", "bad")   # green = take, yellow = probably reroll, red = reroll
@@ -87,8 +90,8 @@ SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "sell": {"type": "string"}},
-                "required": ["name", "reason", "sell"],
+                               "sell": {"type": "string"}, "buy_now": {"type": "string"}},
+                "required": ["name", "reason", "sell", "buy_now"],
                 "additionalProperties": False,
             },
         },
@@ -158,6 +161,12 @@ for it; otherwise an empty string. Sell the item that adds least now: first star
 items (Doran's, Guardian's), then the weakest item for this game; boots only very late \
 and only if the upgrade is clearly worth more. Never sell an item a quest augment still \
 needs. If nothing is worth replacing, say so in the reason of a single item.
+- buy_now (first item only; empty for the others): what the player's current gold buys \
+towards that item right now, using the prices and recipes in the lists below: the item \
+itself if the gold covers it (components the player already owns lower the price); \
+otherwise the most useful component(s) of its recipe that fit in the gold together \
+(e.g. "Noonquiver", or "B. F. Sword + Long Sword"); empty if not even a component fits. \
+In the late game: only if the gold plus the sell value of the sold item covers the swap.
 - LATE GAME (only when the request says so: inventory full of finished items, usually all \
 augments picked): the player \
 does not want the standard next items but the finished build optimized for THIS game. Look \
@@ -188,6 +197,16 @@ Examples: "abilities can crit" on Gangplank (Q and the barrels already crit; R i
 damage with a low ratio), extra on-hit for a champion without auto attacks, or mana \
 effects for a champion without mana. Also check which part of the kit the effect really \
 hits (which damage type, which ratios).
+- Make every augment concrete for THIS player: take its exact values from the augment list \
+at the end (LoL wiki; if the card on screen shows different numbers, the card is newer and \
+wins), the kit's exact ratios and the player's current stats (AD, AP, HP, attack speed, \
+crit, ability haste) and level. Work out roughly what it adds now (e.g. "+30% AP" with \
+250 AP = +75 AP; an on-hit of 20 (+10% AP) per auto at 1.4 attacks per second; a shield \
+of 10% max HP with 2400 HP = 240) and how it grows with the expected build and levels, and \
+compare that with what the other cards add. A big number on a stat the champion barely \
+scales with is worth little; a modest bonus to its main ratio can be worth a lot. \
+Headliner augments (e.g. Pentakill's HEAVY/POWER/THRASH/DOOM for Q/W/E/R) work on the \
+player's own ability: use that ability's exact numbers from the kit.
 - If an augment the player already has asks to buy or own certain items (e.g. a quest that \
 gives a better item), plan those items into the item advice unless they really don't fit. \
 Say in the reason that it's for the quest and what it gives. When rating such an augment, \
@@ -197,9 +216,62 @@ heavily.
 """
 
 
-def _build_system(items: list[str], patch: str) -> str:
-    item_block = "\n".join(items) if items else "(item list unavailable; use your own knowledge)"
-    return f"{SYSTEM_PROMPT}\nAll finished items on ARAM (patch {patch}):\n{item_block}"
+MAX_AUGMENT_CHARS = 500  # per augment in the list (a few have long ability texts)
+
+
+def _augment_list(augments: dict[str, str]) -> str:
+    """Compact: '- Firebrand [G]: Basic attacks ...' (tier S/G/P/H, notes left out)."""
+    lines = []
+    for name, text in sorted(augments.items()):
+        tier, _, desc = text.partition(": ")
+        desc = desc.split(" Notes: ")[0]
+        if len(desc) > MAX_AUGMENT_CHARS:
+            desc = desc[:MAX_AUGMENT_CHARS].rsplit(" ", 1)[0] + " ..."
+        lines.append(f"- {name} [{tier[:1]}]: {desc}")
+    return "\n".join(lines)
+
+
+def _build_system(items: list[str], patch: str, augments: dict[str, str] | None = None) -> str:
+    finished = [line for line in items if not line.startswith(COMPONENT)]
+    components = [line[len(COMPONENT):] for line in items if line.startswith(COMPONENT)]
+    item_block = "\n".join(finished) if finished else "(item list unavailable; use your own knowledge)"
+    text = f"{SYSTEM_PROMPT}\nAll finished items on ARAM (patch {patch}), price and recipe:\n{item_block}"
+    if components:
+        text += "\n\nComponents (price): " + ", ".join(components)
+    if augments:
+        text += ("\n\nAll ARAM: Mayhem augments with their exact values (LoL wiki; tier S = "
+                 "Silver, G = Gold, P = Prismatic, H = headliner; \"X to Y\" = grows with level; "
+                 "\"(melee) / (ranged)\" = value per attack type):\n" + _augment_list(augments))
+    return text
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+class AugmentBook:
+    """The exact augment texts from the wiki, found by name (small differences allowed)."""
+
+    def __init__(self, augments: dict[str, str] | None):
+        self.augments = augments or {}
+        self.index = {_norm(name): name for name in self.augments}
+        for name in self.augments:  # "Pentakill: DOOM" can also be found as "DOOM"
+            if ":" in name:
+                self.index.setdefault(_norm(name.split(":", 1)[1]), name)
+
+    def find(self, name: str) -> str | None:
+        key = _norm(re.sub(r"\s*\(.*\)$", "", name))  # "Dual Wield (via Prismatic Roll)"
+        if not key:
+            return None
+        if key in self.index:
+            return self.index[key]
+        close = difflib.get_close_matches(key, self.index, n=1, cutoff=0.85)
+        return self.index[close[0]] if close else None
+
+    def describe(self, name: str) -> str | None:
+        """Full text, notes included."""
+        found = self.find(name)
+        return f"{found} ({self.augments[found]})" if found else None
 
 
 def _image(jpeg: bytes) -> dict:
@@ -208,9 +280,11 @@ def _image(jpeg: bytes) -> dict:
 
 
 class Advisor:
-    def __init__(self, cfg: Config, items: list[str], patch: str, champions: Champions | None = None):
+    def __init__(self, cfg: Config, items: list[str], patch: str, champions: Champions | None = None,
+                 augments: dict[str, str] | None = None):
         self.cfg = cfg
-        self.system = _build_system(items, patch)
+        self.system = _build_system(items, patch, augments)
+        self.book = AugmentBook(augments)
         self.allowed = item_names(items)  # empty = no list (offline): don't filter
         self.champions = champions
         self._kits_key: tuple[str, ...] = ()
@@ -241,13 +315,22 @@ class Advisor:
             self._kits_key = names
         return self._kits_text
 
+    def _owned_text(self, owned: list[str] | None) -> str:
+        """The player's augments, each with its full exact text (they matter all game long)."""
+        if not owned:
+            return "Augments the player already has: none yet"
+        lines = ["Augments the player already has"
+                 + (" ('unknown' = picked but not recognized)" if "unknown" in owned else "") + ":"]
+        for name in owned:
+            exact = self.book.describe(name)
+            lines.append(f"- {name}" + (f" | exact: {exact}" if exact else ""))
+        return "\n".join(lines)
+
     def _user_content(self, state: GameState, screenshot: bytes | None,
                       owned: list[str] | None = None,
                       rerolled: list[int] | None = None,
                       chat: tuple[bytes, str] | None = None) -> list[dict]:
-        parts = [f"Game state:\n{state.summary()}",
-                 "Augments the player already has: " + ("; ".join(owned) if owned else "none yet")
-                 + (" ('unknown' = picked but not recognized)" if owned and "unknown" in owned else "")]
+        parts = [f"Game state:\n{state.summary()}", self._owned_text(owned)]
         if screenshot and rerolled:
             pos = ", ".join(_ordinal(i + 1) for i in sorted(rerolled))
             parts.append(f"Already rerolled on this screen (cannot be rerolled again): "
@@ -313,9 +396,11 @@ class Advisor:
                 log.warning("Advice named items that don't exist on ARAM, left out: %s", dropped)
                 advice.items = [p for p in advice.items if p.name not in dropped]
         advice.items = advice.items[:3]
-        for pick in advice.items:
+        for i, pick in enumerate(advice.items):
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
                 pick.sell = ""
+            if i > 0 or pick.buy_now.strip().lower() in ("", "none", "-", "nothing"):
+                pick.buy_now = ""
         return advice
 
     # -- through Claude Code (your Claude Pro/Max subscription) ------------------
@@ -419,7 +504,8 @@ def _fake_advice(state: GameState, with_cards: bool) -> Advice:
                 ] if with_cards else []
     full = state.me.build_finished
     items = [] if with_cards else [
-        ItemPick(name="Mercury's Treads", reason=f"first: {len(state.enemies)} enemies with CC"),
+        ItemPick(name="Mercury's Treads", reason=f"first: {len(state.enemies)} enemies with CC",
+                 buy_now="Boots" if state.gold >= 300 else ""),
         ItemPick(name="Mortal Reminder", reason="vs the healing of Soraka and Vlad",
                  sell=state.me.items[0] if full and state.me.items else ""),
         ItemPick(name="Maw of Malmortius", reason="if their magic burst gets too much")]

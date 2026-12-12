@@ -62,10 +62,19 @@ def test_filter_items():
                         "maps": {"12": True}, "tags": ["SpellDamage"]}
     raw["data"]["8"] = {"name": "Mejai's Soulstealer", "gold": {"total": 1235, "purchasable": True},
                         "maps": {"12": True}, "tags": ["SpellDamage"]}
+    raw["data"]["1"]["from"] = ["2", "9"]
+    raw["data"]["9"] = {"name": "Dagger", "gold": {"total": 250, "purchasable": True}, "maps": {"12": True},
+                        "into": ["1"]}
     lines = filter_items(raw)
     names = [line.split(" (")[0] for line in lines]
-    assert names == ["Berserker's Greaves", "Guardian's Orb", "Kraken Slayer", "Mejai's Soulstealer"]
+    assert names == ["Berserker's Greaves", "Guardian's Orb", "Kraken Slayer", "Mejai's Soulstealer",
+                     "[component] B. F. Sword", "[component] Dagger"]
     assert "Guardian's Orb (950) [start-item]" in lines
+    assert "Kraken Slayer (3000) | from B. F. Sword + Dagger" in lines
+    from aram_coach.items import item_names
+    assert "dagger" not in item_names(lines) and "kraken slayer" in item_names(lines)
+    system = Advisor(Config(dry_run=True), lines, "?").system
+    assert "Components (price): B. F. Sword (1300), Dagger (250)" in system
 
 
 def test_advisor_dry_run_and_owned_augments():
@@ -74,7 +83,7 @@ def test_advisor_dry_run_and_owned_augments():
     assert a.cards_visible and a.augments[0].name == "Testaugment A" and 0 <= a.augments[0].x <= 1
     content = adv._user_content(make_state(), b"jpeg", ["Augment X", "unknown"])
     assert content[0]["type"] == "image"
-    assert "already has: Augment X; unknown" in content[1]["text"]
+    assert "already has ('unknown' = picked but not recognized):\n- Augment X\n- unknown" in content[1]["text"]
     assert "Request: AUGMENTS" in content[1]["text"] and not a.items
     assert "patch 26.24" in adv.system
 
@@ -369,3 +378,59 @@ def test_only_real_aram_items():
     adv = Advisor(Config(dry_run=True), filter_items(data), "?")
     a = adv.advise(make_state(), None, [])
     assert a.items == []        # the fake advice names items that are not in this short list
+
+
+MAYHEM_LUA = (
+    'return {\n'
+    '\t["Firebrand"] = {\n'
+    '\t\t["description"] = "Basic attacks {{tip|on-hit}} apply a {{as|Burn}} equal to '
+    "{{as|{{ap|2/5}}% of the target's '''maximum''' health}} per second.\",\n"
+    '\t\t["tier"] = "Gold",\n'
+    '\t},\n'
+    '\t["Scopier Weapons"] = {\n'
+    "\t\t[\"description\"] = \"Gain {{rd|200|100}} '''bonus''' attack range.\",--comment\n"
+    '\t\t["tier"] = "Gold",\n'
+    '\t\t["notes"] = [=[\n'
+    '\t\t* Stacks with {{as|range}}.\n'
+    '        ]=]\n'
+    '    },\n'
+    '}'
+)
+
+
+def test_mayhem_augments_from_wiki_data():
+    from aram_coach import wiki
+    a = wiki.parse_augments(MAYHEM_LUA)
+    assert a["Firebrand"] == ("Gold: Basic attacks on-hit apply a Burn equal to 2/5% of the "
+                              "target's maximum health per second.")
+    assert a["Scopier Weapons"] == ("Gold: Gain 200 (melee) / 100 (ranged) bonus attack range. "
+                                    "Notes: Stacks with range.")
+    page = ("* [[File:Pentakill HEAVY mayhem augment.png|40px|link=]]'''DOOM:''' "
+            "Your ultimate gains {{as|20 ability haste}}.")
+    assert wiki.parse_headliner_augments(page) == {
+        "DOOM": "Headliner: Your ultimate gains 20 ability haste."}
+    a["Pentakill: DOOM"] = "Gold: Your ultimate gains 20 ability haste."
+    a["Big One"] = "Prismatic: " + "word " * 200
+    adv = Advisor(Config(dry_run=True), [], "?", augments=a)
+    assert "- Firebrand [G]: Basic attacks on-hit apply a Burn" in adv.system   # all, up front
+    assert "- Scopier Weapons [G]: Gain 200 (melee) / 100 (ranged) bonus attack range." in adv.system
+    assert "Notes:" not in adv.system                                          # compact
+    assert len(adv.system.split("- Big One [P]: ")[1].split("\n")[0]) <= 505
+    assert adv.book.find("Fire brand") == "Firebrand"                         # reading error
+    assert adv.book.find("DOOM") == "Pentakill: DOOM"
+    assert adv.book.find("Scopier Weapons (via Transmute: Gold)") == "Scopier Weapons"
+    assert adv.book.find("Something Else") is None
+    text = adv._user_content(make_state(), None, ["Scopier Weapons"])[0]["text"]
+    assert "- Scopier Weapons | exact: Scopier Weapons (Gold: Gain 200" in text
+    assert "Notes: Stacks with range." in text                                 # owned: full text
+
+
+def test_buy_now_only_on_the_first_item():
+    adv = Advisor(Config(dry_run=True), [], "?")
+    state = make_state()
+    state.gold = 1725
+    a = adv.advise(state, None, [])
+    assert a.items[0].buy_now == "Boots" and all(not p.buy_now for p in a.items[1:])
+    from aram_coach.overlay import Overlay
+    line = Overlay._item_line(1, a.items[0])
+    assert ("  now: Boots", "now") in line

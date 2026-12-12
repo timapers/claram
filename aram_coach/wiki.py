@@ -2,6 +2,8 @@
 
 - Abilities:    Template:Data_<Champion>/<Ability>  (wikitext with e.g. '|leveling = ...')
 - ARAM balance: Module:ChampionData/data            (["aram"] = { ["dmg_dealt"] = 0.95, ... })
+- Augments:     Module:MayhemAugmentData/data       (tier, description and notes per augment)
+                and the headliner augments on the ARAM: Mayhem page (e.g. Pentakill's HEAVY)
 Everything is cached on disk per patch, so each champion is only fetched once.
 """
 from __future__ import annotations
@@ -42,6 +44,8 @@ def _render_template(inner: str) -> str:
         return args[-1]
     if name == "ai" and len(args) >= 3:           # {{ai|Void Seeker 2|Kai'Sa|evolved}}
         return args[2]
+    if name == "rd" and len(args) >= 2:           # {{rd|200|100}}: melee / ranged
+        return f"{args[0]} (melee) / {args[1]} (ranged)"
     return args[0]                                # as, ap, fd, sbc, ci, tt, pplevel, ...
 
 
@@ -52,6 +56,7 @@ def wikitext_to_plain(text: str) -> str:
         if new == text:
             break
         text = new
+    text = re.sub(r"\[\[File:[^\]]*\]\]", "", text)                  # images
     text = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", text)   # [[link|text]] -> text
     text = re.sub(r"<br\s*/?>", " ", text)
     text = re.sub(r"<[^>]+>", "", text)
@@ -152,3 +157,56 @@ def format_modifiers(mods: dict[str, float]) -> str:
         elif value != 1:
             out.append(f"{labels.get(key, key)} {value * 100:.0f}%")
     return ", ".join(out)
+
+
+# -- ARAM: Mayhem augments ------------------------------------------------------
+_AUGMENT = re.compile(r'^\t\["(.+?)"\]\s*=\s*\{', flags=re.M)  # start of an entry
+# * [[File:Pentakill HEAVY mayhem augment.png|40px|link=]]'''POWER:''' Your champion's ...
+_HEADLINER_AUGMENT = re.compile(
+    r"^\*\s*(?:\[\[File:[^\]]*\]\])?'''([A-Z][A-Z0-9 '!-]+):'''\s*(.+)$", flags=re.M)
+
+
+def parse_augments(lua: str) -> dict[str, str]:
+    """{'Firebrand': 'Gold: Basic attacks on-hit apply a Burn ...', ...}"""
+    out: dict[str, str] = {}
+    chunks = _AUGMENT.split(lua)  # [before, name, body, name, body, ...]
+    for name, body in zip(chunks[1::2], chunks[2::2]):
+        tier = re.search(r'\["tier"\]\s*=\s*"(\w+)"', body)
+        desc = (re.search(r'\["description"\]\s*=\s*"((?:[^"\\]|\\.)*)"', body)
+                or re.search(r'\["description"\]\s*=\s*\[=*\[(.*?)\]=*\]', body, flags=re.S))
+        notes = re.search(r'\["notes"\]\s*=\s*\[=\[(.*?)\]=\]', body, flags=re.S)
+        if not desc:
+            continue
+        text = wikitext_to_plain(desc.group(1).replace('\\"', '"'))
+        if notes:
+            text += " Notes: " + wikitext_to_plain(notes.group(1).replace("*", " "))
+        out[name] = f"{tier.group(1) if tier else '?'}: {text}"
+    return out
+
+
+def parse_headliner_augments(page: str) -> dict[str, str]:
+    """Augments a headliner adds (e.g. Pentakill: HEAVY, POWER, THRASH, DOOM)."""
+    return {name.strip(): "Headliner: " + wikitext_to_plain(text)
+            for name, text in _HEADLINER_AUGMENT.findall(page)}
+
+
+def mayhem_augments(version: str) -> dict[str, str]:
+    """All ARAM: Mayhem augments with their exact values. Empty if the wiki can't be reached."""
+    CACHE_DIR.mkdir(exist_ok=True)
+    cache = CACHE_DIR / f"augments-v2-{version}.json"
+    if cache.exists():
+        return json.loads(cache.read_text("utf-8"))
+    try:
+        augments = parse_augments(_get_text(f"{WIKI}/Module:MayhemAugmentData/data?action=raw"))
+    except Exception:
+        return {}
+    try:
+        known = {n.split(":", 1)[-1].strip().lower() for n in augments}  # "Pentakill: DOOM"
+        for name, text in parse_headliner_augments(_get_text(f"{WIKI}/ARAM:_Mayhem?action=raw")).items():
+            if name.lower() not in known:
+                augments[name] = text
+    except Exception:
+        pass
+    if augments:
+        cache.write_text(json.dumps(augments, ensure_ascii=False), encoding="utf-8")
+    return augments

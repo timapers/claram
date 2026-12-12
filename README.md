@@ -22,12 +22,14 @@ The cards are listed in the same order as on your screen. **Green** = good pick,
 
 ```
 NEXT ITEMS
-1. Trinity Force  first: Sheen procs with Spellblade Echo
+1. Trinity Force  now: Sheen  first: Sheen procs with Spellblade Echo
 2. Mortal Reminder  anti-heal vs Soraka and Vladimir
 3. Maw of Malmortius  if Zed keeps one-shotting you
 ```
 
-Items are numbered in build order, each with why or when. If an augment asks for certain
+Items are numbered in build order, each with why or when. The first item also says what
+your gold buys **now** towards it (green): the item itself, or the best component(s) of its
+recipe you can afford. If an augment asks for certain
 items (e.g. a quest: "own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's
 Witchcap"), the item advice plans those items in.
 
@@ -63,7 +65,10 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
 2. **F7** takes a screenshot of the middle of your screen. Claude reads the cards and rates
    each one. Claude gets the kits of all 10 champions with **exact scalings and cooldowns**
    (LoL wiki), the **ARAM balance changes** per champion, your skill points and the augments
-   you already have. It also checks whether an augment gives something your kit already has
+   you already have, plus **every Mayhem augment with its exact values** (LoL wiki, compact,
+   cached for the whole game). It works out what each card adds with your current stats.
+   Your own augments go along with their full exact text on every F7 and F8. It also checks
+   whether an augment gives something your kit already has
    (e.g. "abilities can crit" on Gangplank, whose Q already crits).
 3. **Which augment you picked** is followed through your click, locally and without asking
    Claude: the coach knows where each card is and compares the screen just before and after

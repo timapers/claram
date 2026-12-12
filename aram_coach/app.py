@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import capture, game_state
+from . import capture, game_state, wiki
 from .advisor import Advice, Advisor, AdviceError
 from .augment_tracker import HIDDEN, PICKED, REROLL, AugmentTracker, Card
 from .champions import Champions
@@ -82,7 +82,9 @@ class App:
         self.item_kinds = load_item_kinds(patch)
         log.info("Data Dragon patch %s, %d ARAM items", patch, len(items))
         self.champions = Champions(patch)
-        self.advisor = Advisor(cfg, items, patch, self.champions)
+        augments = wiki.mayhem_augments(patch)
+        log.info("%d augments with exact values from the LoL wiki", len(augments))
+        self.advisor = Advisor(cfg, items, patch, self.champions, augments)
 
         make_dpi_aware()
         self.overlay = Overlay(cfg)

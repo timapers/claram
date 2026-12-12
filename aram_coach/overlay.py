@@ -99,6 +99,7 @@ class Overlay:
         txt.tag_configure("name", foreground=ITEM, font=self.f_bold)
         txt.tag_configure("reason", foreground=MUTED, font=self.f_small)
         txt.tag_configure("sell", foreground=ERR, font=self.f_small)
+        txt.tag_configure("now", foreground=GOOD, font=self.f_small)
         for rating, color in (("good", GOOD), ("ok", WARN), ("bad", ERR)):
             txt.tag_configure(f"r_{rating}", foreground=color, font=self.f_bold)
         txt.tag_configure("line", lmargin2=self.scale_px(16))
@@ -173,6 +174,8 @@ class Overlay:
         parts = [(f"{number}. ", "rank"), (pick.name, "name")]
         if getattr(pick, "sell", ""):
             parts.append((f"  sell {pick.sell}", "sell"))
+        if getattr(pick, "buy_now", ""):
+            parts.append((f"  now: {pick.buy_now}", "now"))
         if pick.reason:
             parts.append((f"  {pick.reason}", "reason"))
         return parts

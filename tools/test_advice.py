@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import mock_live_client  # noqa: E402
-from aram_coach import capture, game_state  # noqa: E402
+from aram_coach import capture, game_state, wiki  # noqa: E402
 from aram_coach.advisor import Advisor  # noqa: E402
 from aram_coach.champions import Champions  # noqa: E402
 from aram_coach.config import load_config  # noqa: E402
@@ -55,7 +55,7 @@ def main() -> None:
     if state is None:
         sys.exit("Could not find your champion in the game state.")
     patch, items = load_aram_items()
-    advisor = Advisor(cfg, items, patch, Champions(patch))
+    advisor = Advisor(cfg, items, patch, Champions(patch), wiki.mayhem_augments(patch))
     print(f"Game state from: {source}\n")
     print(state.summary(), "\n")
     print(advisor.kits_text(state)[:1500], "...\n")

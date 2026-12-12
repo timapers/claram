@@ -30,16 +30,23 @@ def is_aram_id(item_id: str) -> bool:
     return len(item_id) <= 4 or (len(item_id) == 6 and item_id.startswith("12"))
 
 
+COMPONENT = "[component] "
+
+
 def item_names(lines: list[str]) -> set[str]:
-    """Names from the lines of filter_items(), lower case."""
-    return {line.split(" (")[0].strip().lower() for line in lines}
+    """Names of the finished items in the lines of filter_items(), lower case."""
+    return {line.split(" (")[0].strip().lower() for line in lines if not line.startswith(COMPONENT)}
 
 
 def filter_items(item_json: dict) -> list[str]:
     """All finished, buyable items on ARAM (including cheap and starter items) as
-    'Name (price): short description'. Components and consumables are left out."""
+    'Name (price): short description | from A + B', then the components as
+    '[component] Name (price)'. Consumables are left out."""
+    data = item_json.get("data", {})
+    names = {i: _clean(it.get("name", "?")) for i, it in data.items()}
     out: dict[str, str] = {}
-    for item_id, item in item_json.get("data", {}).items():
+    components: dict[str, str] = {}
+    for item_id, item in data.items():
         if not is_aram_id(item_id):
             continue
         gold = item.get("gold") or {}
@@ -53,13 +60,17 @@ def filter_items(item_json: dict) -> list[str]:
         total = gold.get("total", 0)
         is_boots = "Boots" in tags and total >= 900
         is_final = not item.get("into") and total > 0
+        name = names[item_id]
         if not (is_boots or is_final):
+            if total > 0:
+                components[name] = f"{COMPONENT}{name} ({total})"
             continue
-        name = _clean(item.get("name", "?"))
         desc = _clean(item.get("plaintext", ""))
         label = " [start-item]" if total < 1000 and not is_boots else ""
-        out[name] = f"{name} ({total}){label}" + (f": {desc}" if desc else "")
-    return sorted(out.values())
+        recipe = " + ".join(names[c] for c in item.get("from") or [] if c in names)
+        out[name] = (f"{name} ({total}){label}" + (f": {desc}" if desc else "")
+                     + (f" | from {recipe}" if recipe else ""))
+    return sorted(out.values()) + sorted(components.values())
 
 
 def load_aram_items() -> tuple[str, list[str]]:
@@ -68,11 +79,11 @@ def load_aram_items() -> tuple[str, list[str]]:
     try:
         version = _get_json(f"{DDRAGON}/api/versions.json")[0]
     except Exception:
-        cached = sorted(CACHE_DIR.glob("items-v3-*.json"))
+        cached = sorted(CACHE_DIR.glob("items-v4-*.json"))
         if not cached:
             return "?", []
-        return cached[-1].stem.removeprefix("items-v3-"), json.loads(cached[-1].read_text("utf-8"))
-    cache_file = CACHE_DIR / f"items-v3-{version}.json"  # v3: only items that exist on ARAM
+        return cached[-1].stem.removeprefix("items-v4-"), json.loads(cached[-1].read_text("utf-8"))
+    cache_file = CACHE_DIR / f"items-v4-{version}.json"  # v4: with recipes and components
     if cache_file.exists():
         return version, json.loads(cache_file.read_text("utf-8"))
     try:
