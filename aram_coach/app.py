@@ -18,7 +18,7 @@ from .advisor import Advice, Advisor, AdviceError
 from .augment_tracker import HIDDEN, PICKED, REROLL, AugmentTracker, Card
 from .champions import Champions
 from .config import ROOT, Config, load_config
-from .hotkeys import start_hotkeys, start_mouse_watch
+from .hotkeys import check_bindings, start_hotkeys, start_mouse_watch
 from .items import load_aram_items
 from .live_client import LiveClient
 from .overlay import Overlay, make_dpi_aware
@@ -83,7 +83,8 @@ class App:
             self.cfg.hotkey_augments: lambda: self.request(AUGMENTS),
             self.cfg.hotkey_items: lambda: self.request(ITEMS),
             self.cfg.hotkey_toggle: lambda: self.post(self.overlay.toggle),
-        })
+        }, report=lambda taken: self.post(
+            self.overlay.set_status, f"{'/'.join(taken)} also used by another program", "busy"))
         if keys_ok:
             log.info("Hotkeys: %s = rate augments, %s = items, %s = show/hide",
                      self.cfg.hotkey_augments, self.cfg.hotkey_items, self.cfg.hotkey_toggle)
@@ -148,8 +149,7 @@ class App:
         log.info("Game started: %s as %s", state.game_mode, state.me.champion)
         self.post(self.overlay.clear)
         self.post(self.overlay.set_title, state.me.champion)
-        self.post(self.overlay.set_status, f"{self.cfg.hotkey_augments} augments · "
-                                           f"{self.cfg.hotkey_items} items", "ok")
+        self.post(self.overlay.set_status, "ready", "ok")
         champs = [state.me.champion, *[p.champion for p in state.allies + state.enemies]]
         threading.Thread(target=self.champions.prefetch, args=(champs,), daemon=True).start()
         # Keep the raw data: handy to see whether Riot ever puts augments in the API.
@@ -180,7 +180,9 @@ class App:
             self.post(self.overlay.set_status, "unchanged", "ok")
             return
         if not self.call_lock.acquire(blocking=False):
-            return  # a request is already running
+            log.info("Still busy with the previous request")
+            self.post(self.overlay.set_status, "still thinking…", "busy")
+            return
         self.post(self.overlay.set_status, "thinking…", "busy")
         self.worker.submit(self._advise, state, kind)
 
@@ -452,6 +454,8 @@ def main() -> None:
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),
                                                 BELOW_NORMAL_PRIORITY_CLASS)
     cfg = load_config()
+    check_bindings({"augments": cfg.hotkey_augments, "items": cfg.hotkey_items,
+                    "show/hide": cfg.hotkey_toggle})
     if cfg.dry_run:
         log.info("DRY RUN: no Claude calls, fake advice")
     App(cfg).run()

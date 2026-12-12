@@ -1,4 +1,4 @@
-# ARAM Coach
+# ✻ CLARAM
 
 A small overlay for **ARAM: Mayhem**. Press a key and it rates the augment cards on your screen,
 or tells you which items to build next. The advice takes your champion, your build, your
@@ -7,12 +7,15 @@ augments, your allies and the enemies into account.
 The coach **never thinks on its own**: Claude is only asked when you press **F7** or **F8**.
 
 ```
-ARAM COACH · EZREAL                                  4s
+✻ CLARAM · EZREAL                                    4s
 AUGMENTS  (left → right)
 › Spellblade Echo ★  Q spam, attack weaving              (green)
 › Iron Hide  survivability vs Zed dive                  (yellow)
 › Mana Shield  small, long-cooldown shield              (red)
+F7 rate augments  F8 items  F9 hide
 ```
+
+The bottom line of the overlay always shows what the hotkeys do.
 
 The cards are listed in the same order as on your screen. **Green** = good pick,
 **yellow** = usable but probably reroll, **red** = definitely reroll. ★ = the best card.
@@ -93,7 +96,7 @@ Update later with `git pull`.
 ## Settings (`config.json`)
 | Setting | Meaning |
 |---|---|
-| `overlay_anchor` | `top-right` (default, just below your KDA and FPS/ms) or `top-left` |
+| `overlay_anchor` | `top-left` (default, in the top left corner, level with the KDA on the right) or `top-right` (use `overlay_y` 46 to sit just below your KDA and FPS/ms) |
 | `overlay_x`, `overlay_y` | Distance from the screen edge and from the top. `overlay_y` is in pixels on a 1080p screen and scales with your resolution; higher = lower on your screen |
 | `overlay_width`, `font_size`, `overlay_opacity` | Size and transparency |
 | `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |

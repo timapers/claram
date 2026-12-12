@@ -12,6 +12,6 @@ if not exist .venv (
     .venv\Scripts\python -m pip install --quiet -r requirements.txt || (echo Installation failed & pause & exit /b 1)
 )
 
-echo ARAM Coach is running. Close this window to stop it.
+echo CLARAM is running. Close this window to stop it.
 .venv\Scripts\python -m aram_coach
 pause

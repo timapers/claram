@@ -15,6 +15,7 @@ MUTED = "#8a8f98"
 GOOD = "#4fb37a"
 WARN = "#d9a43b"
 ERR = "#d9534f"
+CLAUDE = "#d97757"   # Claude orange, for the logo next to the title
 
 
 def make_dpi_aware() -> None:
@@ -44,7 +45,7 @@ class Overlay:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.root = tk.Tk()
-        self.root.title("ARAM Coach")
+        self.root.title("CLARAM")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", cfg.overlay_opacity)
@@ -66,12 +67,14 @@ class Overlay:
         self.panel.pack(padx=1, pady=1, fill="both")
         head = tk.Frame(self.panel, bg=BG)
         head.pack(fill="x")
-        self.title = tk.Label(head, text="ARAM COACH", fg=GOLD, bg=BG, font=self.f_head)
-        self.title.pack(side="left")
+        tk.Label(head, text="✻", fg=CLAUDE, bg=BG, font=(family, fs + 1, "bold")).pack(side="left")
+        self.title = tk.Label(head, text="CLARAM", fg=GOLD, bg=BG, font=self.f_head)
+        self.title.pack(side="left", padx=(3, 0))
         self.status = tk.Label(head, text="", fg=MUTED, bg=BG, font=self.f_small)
         self.status.pack(side="right")
         self.body = tk.Frame(self.panel, bg=BG)
         self.body.pack(fill="x")
+        self._hotkey_bar()
 
         self.visible = True
         self.advice: Advice | None = None
@@ -100,6 +103,17 @@ class Overlay:
         txt.tag_configure("line", lmargin2=self.scale_px(16))
         txt.pack(fill="both", expand=True)
         return txt
+
+    def _hotkey_bar(self) -> None:
+        """Bottom line that always shows what the hotkeys do, e.g. 'F7 augments  F8 items  F9 hide'."""
+        bar = tk.Frame(self.panel, bg=BG)
+        bar.pack(fill="x", pady=(2, 0))
+        f_key = (self.f_small[0], self.f_small[1], "bold")
+        for key, what in ((self.cfg.hotkey_augments, "rate augments"),
+                          (self.cfg.hotkey_items, "items"),
+                          (self.cfg.hotkey_toggle, "hide")):
+            tk.Label(bar, text=key.upper(), fg=GOLD, bg=BG, font=f_key).pack(side="left")
+            tk.Label(bar, text=what, fg=MUTED, bg=BG, font=self.f_small).pack(side="left", padx=(2, 8))
 
     def _position(self) -> str:
         """'+x+y' from the settings: by default top right, just below KDA and FPS/ms."""
@@ -143,7 +157,7 @@ class Overlay:
 
     # -- public API (call only from the Tk thread) ---------------------------
     def set_title(self, champion: str | None) -> None:
-        self.title.config(text=f"ARAM COACH · {champion.upper()}" if champion else "ARAM COACH")
+        self.title.config(text=f"CLARAM · {champion.upper()}" if champion else "CLARAM")
 
     def set_status(self, text: str, kind: str = "muted") -> None:
         color = {"muted": MUTED, "busy": WARN, "ok": GOOD, "error": ERR}[kind]

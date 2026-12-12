@@ -23,10 +23,10 @@ class Config:
     monitor: int = 1                     # 1 = primary monitor
 
     # Overlay
-    overlay_anchor: str = "top-right"    # top-right (below KDA/FPS) or top-left
+    overlay_anchor: str = "top-left"     # top-left (mirrors the KDA in the top right) or top-right
     overlay_x: int = 8                   # distance from the screen edge (pixels)
-    overlay_y: int = 46                  # distance from the top, in pixels on a 1080p screen
-                                         # (scales with your resolution); 46 = just below FPS/ms
+    overlay_y: int = 6                   # distance from the top, in pixels on a 1080p screen
+                                         # (scales with your resolution); 6 = level with the KDA
     overlay_width: int = 400
     overlay_opacity: float = 0.86
     font_size: int = 11

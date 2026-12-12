@@ -90,6 +90,13 @@ def test_vk():
         _vk("Q")
 
 
+def test_check_bindings():
+    from aram_coach.hotkeys import check_bindings
+    check_bindings({"augments": "F7", "items": "F8", "show/hide": "F9"})
+    with pytest.raises(ValueError, match="F8 is set for both"):
+        check_bindings({"augments": "F7", "items": "f8", "show/hide": "F8"})
+
+
 def test_clean_tooltip():
     from aram_coach.champions import clean_tooltip
     raw = "Deals <physicalDamage>{{ damage }} physical damage</physicalDamage> and slows.{{ x }}<br>Next."
