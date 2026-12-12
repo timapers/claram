@@ -146,6 +146,12 @@ player already has, their augments and the enemies (e.g. anti-heal against lots 
 healing, armor against lots of AD, MR against lots of AP, tenacity against lots of CC). \
 Use the exact item names from the list below: ONLY those can be bought on ARAM (e.g. \
 Guardian Angel cannot). No items the player already has.
+- boots: if the player has no tier-2 boots yet, include the best ones for THIS game, \
+usually as the 1st or 2nd item (e.g. Berserker's Greaves for attack speed, Plated Steelcaps \
+vs mostly auto-attack damage, Mercury's Treads vs lots of CC or magic damage, Sorcerer's \
+Shoes for mages, Ionian Boots of Lucidity for ability haste). Basic Boots in the inventory: \
+upgrade them soon. Only skip boots for a champion that can't or barely needs them \
+(e.g. Cassiopeia).
 - sell (per item): if buying that item needs a free slot and the inventory is full (or \
 will be full after the earlier items in your list), the exact name of the item to sell \
 for it; otherwise an empty string. Sell the item that adds least now: first starter \
