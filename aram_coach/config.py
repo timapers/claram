@@ -25,8 +25,10 @@ class Config:
     monitor: int = 1                     # 1 = hoofdscherm
 
     # Overlay
-    overlay_x: int = 12
-    overlay_y: int = 12
+    overlay_anchor: str = "rechtsboven"  # rechtsboven (onder KDA/FPS) of linksboven
+    overlay_x: int = 8                   # afstand tot de rand (pixels)
+    overlay_y: int = 46                  # afstand tot de bovenkant, in pixels op een 1080p-scherm
+                                         # (schaalt mee met je resolutie); 46 = net onder FPS/ms
     overlay_width: int = 400
     overlay_opacity: float = 0.86
     font_size: int = 11

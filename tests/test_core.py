@@ -104,7 +104,7 @@ def test_advisor_dry_run_and_owned_augments():
     assert a.cards_visible and a.augments[0].name == "Testaugment A" and 0 <= a.augments[0].x <= 1
     content = adv._user_content(make_state(), b"jpeg", ["Augment X", "onbekend"])
     assert content[0]["type"] == "image"
-    assert "al heeft: Augment X, onbekend" in content[1]["text"]
+    assert "al heeft: Augment X; onbekend" in content[1]["text"]
     assert "patch 26.24" in adv.system
 
 
@@ -243,9 +243,22 @@ def test_random_augment_replaced_by_chat_result():
                  shot, top=0.15, bottom=0.85)
     assert t.record_pick(0) == "Prismatic Roll" and t.last_pick_random
     t.replace_last("Prismatic Roll", "Dual Wield (via Prismatic Roll)")
+    assert t.owned_for_advice() == ["Dual Wield (via Prismatic Roll)"]
     assert t.owned == ["Dual Wield (via Prismatic Roll)"]
     adv = Advisor(Config(dry_run=True), [], "?")
     a = adv.advise(make_state(), None, t.owned, chat=(b"jpeg", "Prismatic Roll"))
     assert a.gained_augment == "Testprismatic" and a.items
     content = adv._user_content(make_state(), None, t.owned, chat=(b"j", "Prismatic Roll"))
     assert content[0]["type"] == "image" and "Prismatic Roll" in content[1]["text"]
+
+
+def test_quest_effect_goes_with_owned_augment():
+    t = AugmentTracker()
+    shot = Shot(screen([1, 2, 3]), left=0, top=0)
+    quest = "Quest: koop Rabadon's Deathcap en Zhonya's Hourglass, krijg Wooglet's Witchcap"
+    t.open_round(3, [Card("Quest: Wooglet's Witchcap", 0.3, effect=quest), Card("B", 0.5)],
+                 shot, top=0.15, bottom=0.85)
+    t.record_pick(0)
+    assert t.owned_for_advice() == [f"Quest: Wooglet's Witchcap ({quest})"]
+    text = Advisor(Config(dry_run=True), [], "?")._user_content(make_state(), None, t.owned_for_advice())[0]["text"]
+    assert "Zhonya's Hourglass" in text

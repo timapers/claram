@@ -1,6 +1,6 @@
 # ARAM Coach
 
-Een kleine overlay voor **ARAM: Mayhem**. Als je augments mag kiezen, zie je linksboven
+Een kleine overlay voor **ARAM: Mayhem**. Als je augments mag kiezen, zie je rechtsboven (onder je KDA)
 de aangeboden augments met een kleur (goed, twijfel, slecht) en een korte reden, plus het volgende
 item om te kopen. Het advies houdt rekening met je champion, je build en de vijanden.
 
@@ -23,6 +23,9 @@ VOLGENDE ITEMS
 2. Mortal Reminder  anti-heal tegen Soraka en Vladimir
 3. Guardian Angel  als Zed je blijft oneshotten
 ```
+
+Vraagt een augment om bepaalde items (bv. een quest: "bezit Rabadon's Deathcap en Zhonya's
+Hourglass, krijg Wooglet's Witchcap"), dan plant het itemadvies die items in.
 
 Kies je een augment die een willekeurige andere augment geeft (bv. een roll naar een
 willekeurige Prismatic), dan leest de app de chat linksonder om te zien wat je kreeg (bv.
@@ -73,7 +76,8 @@ Zodra je terug leeft, krimpt de overlay tot één regel met het eerstvolgende it
 ## Instellingen (`config.json`)
 | Instelling | Uitleg |
 |---|---|
-| `overlay_x`, `overlay_y` | Positie in pixels (standaard linksboven) |
+| `overlay_anchor` | `rechtsboven` (standaard, net onder je KDA en FPS/ms) of `linksboven` |
+| `overlay_x`, `overlay_y` | Afstand tot de rand en de bovenkant. `overlay_y` is in pixels op een 1080p-scherm en schaalt mee met je resolutie; hoger = lager op je scherm |
 | `overlay_width`, `font_size`, `overlay_opacity` | Grootte en doorzichtigheid |
 | `claude_model` | `sonnet` (standaard, zuiniger) of `opus` |
 | `effort` | `low` = snelst (standaard), `medium`/`high` = grondiger maar trager |

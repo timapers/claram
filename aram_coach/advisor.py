@@ -30,6 +30,7 @@ class AugmentPick(Pick):
     x: float               # midden van de kaart in de screenshot, 0 = links, 1 = rechts
     rating: str = "ok"     # good / ok / bad
     random_augment: bool = False  # geeft een willekeurige andere augment (resultaat in de chat)
+    effect: str = ""              # korte samenvatting van de kaarttekst, met voorwaarden
     rerolled: bool = False  # deze kaart werd al gererold (kan niet opnieuw)
 
 
@@ -59,8 +60,9 @@ SCHEMA = {
                 "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
                                "x": {"type": "number"},
                                "rating": {"type": "string", "enum": list(RATINGS)},
-                               "random_augment": {"type": "boolean"}},
-                "required": ["name", "reason", "x", "rating", "random_augment"],
+                               "random_augment": {"type": "boolean"},
+                               "effect": {"type": "string"}},
+                "required": ["name", "reason", "x", "rating", "random_augment", "effect"],
                 "additionalProperties": False,
             },
         },
@@ -110,6 +112,10 @@ beter (waarschijnlijk rerollen);
   - "bad": past slecht, zeker rerollen.
   Meerdere kaarten mogen dezelfde rating hebben (bv. drie keer "good"). Bij de Headliner \
 Command Line (Hacked Rerolls) wordt een gererolde kaart een tier beter: wees dan strenger.
+- effect (per kaart): wat de kaart doet, overgenomen van de kaarttekst, maximaal 20 \
+woorden. Neem voorwaarden en beloningen altijd exact over: welke items je moet kopen of \
+bezitten, wat je ervoor krijgt (bv. "Quest: koop Rabadon's Deathcap en Zhonya's \
+Hourglass, krijg Wooglet's Witchcap").
 - random_augment (per kaart): true als die kaart je een willekeurige andere augment geeft \
 (bv. een "roll" naar een willekeurige Prismatic, of een transmute). De game meldt dan in de \
 chat welke augment de speler kreeg. Anders false.
@@ -138,6 +144,10 @@ Voorbeelden: "abilities kunnen critten" op Gangplank (Q en de vaten critten al; 
 damage met lage ratio), extra on-hit voor een champion zonder auto-attacks, of mana-effecten \
 voor een champion zonder mana. Kijk ook welk deel van de kit het effect echt raakt \
 (welk damagetype, welke ratio's).
+- Vraagt een augment die de speler al heeft om bepaalde items te kopen of te bezitten \
+(bv. een quest die je een beter item geeft), plan die items dan in het itemadvies in, \
+tenzij ze echt niet passen. Zet in de reason dat het voor de quest is en wat het oplevert. \
+Houd bij het beoordelen van zo'n augment rekening met hoe goed die items bij de champion passen.
 - Augments die samen sterk zijn (een set, of effecten die elkaar versterken) mogen \
 zwaar doorwegen.
 """
@@ -189,7 +199,7 @@ class Advisor:
                       rerolled: list[int] | None = None,
                       chat: tuple[bytes, str] | None = None) -> list[dict]:
         parts = [f"Gamestate:\n{state.summary()}",
-                 "Augments die de speler al heeft: " + (", ".join(owned) if owned else "nog geen")
+                 "Augments die de speler al heeft: " + ("; ".join(owned) if owned else "nog geen")
                  + (" ('onbekend' = gekozen maar niet herkend)" if owned and "onbekend" in owned else "")]
         if screenshot and rerolled:
             pos = ", ".join(f"{i + 1}e van links" for i in sorted(rerolled))
@@ -328,7 +338,7 @@ def _fake_advice(state: GameState, with_cards: bool) -> Advice:
     augments = [AugmentPick(name="Testaugment A", reason="past bij je kit", x=0.5, rating="good"),
                 AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2, rating="ok"),
                 AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, rating="bad",
-                            random_augment=True)
+                            random_augment=True, effect="krijg een willekeurige Prismatic")
                 ] if with_cards else []
     items = [] if with_cards else [
         Pick(name="Mercury's Treads", reason=f"eerst: {len(state.enemies)} vijanden met CC"),

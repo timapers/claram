@@ -2,8 +2,9 @@
   "claude_model": "sonnet",
   "effort": "low",
 
-  "overlay_x": 12,
-  "overlay_y": 12,
+  "overlay_anchor": "rechtsboven",
+  "overlay_x": 8,
+  "overlay_y": 46,
   "overlay_width": 400,
   "overlay_opacity": 0.86,
   "font_size": 11,

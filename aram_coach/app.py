@@ -205,7 +205,7 @@ class App:
                 r = self.tracker.round
                 rerolled = sorted(r.rerolled) if r is not None and jpeg else []
                 chat, self.pending_chat = self.pending_chat, None
-            advice: Advice = self.advisor.advise(self.state or state, jpeg, list(self.tracker.owned),
+            advice: Advice = self.advisor.advise(self.state or state, jpeg, self.tracker.owned_for_advice(),
                                                  rerolled, chat)
         except AdviceError as e:
             log.warning("Advies mislukt: %s", e)
@@ -267,7 +267,7 @@ class App:
                     same_screen: bool) -> str | None:
         """Start het volgen van dit keuzescherm. Kijkt ook of je al koos/rerolde/verborg
         terwijl Claude nadacht."""
-        cards = [Card(p.name, p.x, p.random_augment) for p in advice.augments]
+        cards = [Card(p.name, p.x, p.random_augment, p.effect) for p in advice.augments]
         with self.track_lock:
             self.armed = False
             r = self.tracker.round

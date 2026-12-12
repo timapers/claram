@@ -49,11 +49,11 @@ class Overlay:
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", cfg.overlay_opacity)
         self.root.configure(bg=BORDER)
-        self.root.geometry(f"+{cfg.overlay_x}+{cfg.overlay_y}")
 
         # Op schermen met schaal 125%/150% groeit de tekst mee; de breedte dus ook.
         self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0) if sys.platform == "win32" else 1.0
         self.width = round(cfg.overlay_width * self.scale)
+        self.root.geometry(self._position())
 
         family = "Segoe UI" if sys.platform == "win32" else "Helvetica"
         fs = cfg.font_size
@@ -103,6 +103,16 @@ class Overlay:
         txt.pack(fill="both", expand=True)
         return txt
 
+    def _position(self) -> str:
+        """'+x+y' volgens de instellingen: standaard rechtsboven, net onder KDA en FPS/ms."""
+        screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        y = round(self.cfg.overlay_y * screen_h / 1080)
+        if self.cfg.overlay_anchor.lower() in ("linksboven", "left", "top-left"):
+            x = self.cfg.overlay_x
+        else:
+            x = screen_w - self.width - self.cfg.overlay_x
+        return f"+{max(0, x)}+{max(0, y)}"
+
     def scale_px(self, px: int) -> int:
         return round(px * self.scale)
 
@@ -131,7 +141,7 @@ class Overlay:
     def _fit(self) -> None:
         self.root.update_idletasks()
         h = self.panel.winfo_reqheight() + 2
-        self.root.geometry(f"{self.width}x{h}+{self.cfg.overlay_x}+{self.cfg.overlay_y}")
+        self.root.geometry(f"{self.width}x{h}{self._position()}")
 
     # -- publieke API (alleen vanuit de Tk-thread aanroepen) -------------
     def set_title(self, champion: str | None) -> None:

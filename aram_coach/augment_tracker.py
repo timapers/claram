@@ -40,6 +40,7 @@ class Card:
     name: str
     x: float              # midden van de kaart, fractie van de uitsnede (0 = links)
     random: bool = False  # geeft een willekeurige andere augment (resultaat in de chat)
+    effect: str = ""      # kaarttekst in het kort (bv. welke items een quest vraagt)
 
 
 @dataclass
@@ -78,6 +79,7 @@ class AugmentTracker:
 
     def reset(self) -> None:
         self.owned: list[str] = []     # wat je echt koos (of "onbekend")
+        self.effects: dict[str, str] = {}  # naam -> kaarttekst in het kort
         self.round: Round | None = None
         self.last_changes: list[float] = []
         self.last_pick_random = False  # laatste keuze gaf een willekeurige augment
@@ -115,6 +117,8 @@ class AugmentTracker:
         assert self.round is not None
         card = self.round.cards[index]
         self.owned.append(card.name)
+        if card.effect:
+            self.effects[card.name] = card.effect
         self.last_pick_random = card.random
         self.round = None
         return card.name
@@ -202,3 +206,7 @@ class AugmentTracker:
 
     def owned_text(self) -> str:
         return ", ".join(self.owned) if self.owned else "nog geen"
+
+    def owned_for_advice(self) -> list[str]:
+        """Je augments met hun effect erbij, zodat het itemadvies bv. quest-items inplant."""
+        return [f"{n} ({self.effects[n]})" if self.effects.get(n) else n for n in self.owned]
