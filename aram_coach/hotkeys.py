@@ -1,4 +1,4 @@
-"""Globale sneltoetsen via de Windows-API (werkt ook als de game focus heeft)."""
+"""Global hotkeys through the Windows API (also work while the game has focus)."""
 from __future__ import annotations
 
 import sys
@@ -14,11 +14,11 @@ def _vk(name: str) -> int:
     name = name.strip().upper()
     if name.startswith("F") and name[1:].isdigit() and 1 <= int(name[1:]) <= 24:
         return VK_F1 + int(name[1:]) - 1
-    raise ValueError(f"Onbekende sneltoets: {name} (gebruik F1-F24)")
+    raise ValueError(f"Unknown hotkey: {name} (use F1-F24)")
 
 
 def start_hotkeys(bindings: dict[str, Callable[[], None]]) -> bool:
-    """Registreert sneltoetsen in een achtergrondthread. False als dat niet kan (niet-Windows)."""
+    """Registers hotkeys in a background thread. False if that's not possible (not Windows)."""
     if sys.platform != "win32":
         return False
     import ctypes
@@ -31,7 +31,7 @@ def start_hotkeys(bindings: dict[str, Callable[[], None]]) -> bool:
             if user32.RegisterHotKey(None, i, MOD_NOREPEAT, _vk(key)):
                 callbacks[i] = fn
             else:
-                print(f"[hotkeys] {key} is al in gebruik door een ander programma")
+                print(f"[hotkeys] {key} is already used by another program")
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
             if msg.message == WM_HOTKEY and msg.wParam in callbacks:
@@ -43,10 +43,10 @@ def start_hotkeys(bindings: dict[str, Callable[[], None]]) -> bool:
 
 def start_mouse_watch(on_down: Callable[[int, int], None], on_up: Callable[[int, int], None],
                       active: Callable[[], bool]) -> bool:
-    """Volgt de linkermuisknop (alleen positie + indrukken/loslaten), enkel als active() waar is.
+    """Follows the left mouse button (position + press/release only), only while active() is true.
 
-    Leest geen game-geheugen en stuurt niets door: het kijkt alleen naar je eigen muis,
-    om te weten welke augmentkaart je aanklikte.
+    Reads no game memory and sends nothing: it only looks at your own mouse, to know which
+    augment card you clicked.
     """
     if sys.platform != "win32":
         return False

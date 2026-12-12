@@ -1,4 +1,4 @@
-"""Klein, doorzichtig venster boven de game. Klikken gaan er dwars door (Windows)."""
+"""Small, semi-transparent window on top of the game. Clicks go straight through (Windows)."""
 from __future__ import annotations
 
 import sys
@@ -50,7 +50,7 @@ class Overlay:
         self.root.attributes("-alpha", cfg.overlay_opacity)
         self.root.configure(bg=BORDER)
 
-        # Op schermen met schaal 125%/150% groeit de tekst mee; de breedte dus ook.
+        # On screens scaled to 125%/150% the text grows, so the width does too.
         self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0) if sys.platform == "win32" else 1.0
         self.width = round(cfg.overlay_width * self.scale)
         self.root.geometry(self._position())
@@ -80,10 +80,10 @@ class Overlay:
         _make_click_through(self.root)
         self._keep_on_top()
 
-    # -- opbouw ---------------------------------------------------------
+    # -- layout -----------------------------------------------------------
     def _new_text(self) -> tk.Text:
-        # De tekst zit in een vak met een vaste hoogte in pixels, die we na het tekenen
-        # exact meten (zo valt er nooit tekst weg, ook niet met grotere letters of schaal).
+        # The text sits in a box with a fixed height in pixels, measured exactly after drawing
+        # (so no text ever gets cut off, not even with bigger fonts or display scaling).
         self.holder = tk.Frame(self.body, bg=BG, height=1)
         self.holder.pack(fill="x")
         self.holder.pack_propagate(False)
@@ -92,22 +92,20 @@ class Overlay:
                       spacing1=1, spacing3=1)
         txt.tag_configure("head", foreground=GOLD, font=self.f_head, spacing1=4)
         txt.tag_configure("rank", foreground=MUTED, font=self.f_bold)
-        txt.tag_configure("top", foreground=GOOD, font=self.f_bold)
         txt.tag_configure("name", foreground=TEXT, font=self.f_bold)
         txt.tag_configure("reason", foreground=MUTED, font=self.f_small)
-        txt.tag_configure("warn", foreground=WARN, font=self.f_small)
+        txt.tag_configure("sell", foreground=ERR, font=self.f_small)
         for rating, color in (("good", GOOD), ("ok", WARN), ("bad", ERR)):
             txt.tag_configure(f"r_{rating}", foreground=color, font=self.f_bold)
-            txt.tag_configure(f"rs_{rating}", foreground=color, font=self.f_small)
         txt.tag_configure("line", lmargin2=self.scale_px(16))
         txt.pack(fill="both", expand=True)
         return txt
 
     def _position(self) -> str:
-        """'+x+y' volgens de instellingen: standaard rechtsboven, net onder KDA en FPS/ms."""
+        """'+x+y' from the settings: by default top right, just below KDA and FPS/ms."""
         screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         y = round(self.cfg.overlay_y * screen_h / 1080)
-        if self.cfg.overlay_anchor.lower() in ("linksboven", "left", "top-left"):
+        if self.cfg.overlay_anchor.lower() in ("top-left", "left", "linksboven"):
             x = self.cfg.overlay_x
         else:
             x = screen_w - self.width - self.cfg.overlay_x
@@ -129,7 +127,7 @@ class Overlay:
                     txt.insert("end", text, tag)
                 txt.tag_add("line", start, "end-1c")
             txt.config(state="disabled")
-            # Eerst ruim laten tekenen op de juiste breedte, dan de echte hoogte meten.
+            # Draw generously at the right width first, then measure the real height.
             self.holder.config(height=self.scale_px(1200))
             self.root.geometry(f"{self.width}x{self.scale_px(1300)}")
             self.root.update()
@@ -143,7 +141,7 @@ class Overlay:
         h = self.panel.winfo_reqheight() + 2
         self.root.geometry(f"{self.width}x{h}{self._position()}")
 
-    # -- publieke API (alleen vanuit de Tk-thread aanroepen) -------------
+    # -- public API (call only from the Tk thread) ---------------------------
     def set_title(self, champion: str | None) -> None:
         self.title.config(text=f"ARAM COACH · {champion.upper()}" if champion else "ARAM COACH")
 
@@ -153,10 +151,15 @@ class Overlay:
         self._fit()
 
     @staticmethod
-    def _pick(prefix: str, prefix_tag: str, name: str, reason: str) -> list[tuple[str, str]]:
-        parts = [(f"{prefix} ", prefix_tag), (name, "name")]
-        if reason:
-            parts.append((f"  {reason}", "reason"))
+    def _item_line(number: int, pick) -> list[tuple[str, str]]:
+        if pick.name.lower() == "keep build":
+            return [("✓ ", "r_good"), ("Keep build", "r_good")] + (
+                [(f"  {pick.reason}", "reason")] if pick.reason else [])
+        parts = [(f"{number}. ", "rank"), (pick.name, "name")]
+        if getattr(pick, "sell", ""):
+            parts.append((f"  sell {pick.sell}", "sell"))
+        if pick.reason:
+            parts.append((f"  {pick.reason}", "reason"))
         return parts
 
     def show_advice(self, advice: Advice) -> None:
@@ -165,9 +168,9 @@ class Overlay:
             self.last_items = list(advice.items)
         lines: list[list[tuple[str, str]]] = []
         if advice.cards_visible and advice.augments:
-            lines.append([("AUGMENTS  (links → rechts)", "head")])
+            lines.append([("AUGMENTS  (left → right)", "head")])
             best = advice.augments[0].name
-            # Zelfde volgorde als op je scherm (links -> rechts), kleur = beoordeling.
+            # Same order as on your screen (left -> right), colour = rating.
             for pick in sorted(advice.augments, key=lambda p: p.x):
                 r = pick.rating if pick.rating in ("good", "ok", "bad") else "ok"
                 parts = [("› ", f"r_{r}"), (pick.name, f"r_{r}")]
@@ -177,15 +180,18 @@ class Overlay:
                     parts.append((f"  {pick.reason}", "reason"))
                 lines.append(parts)
         if advice.items:
-            lines.append([("VOLGENDE ITEMS", "head")])
-            for i, pick in enumerate(advice.items, start=1):  # nummer = bouwvolgorde
-                lines.append(self._pick(f"{i}.", "rank", pick.name, pick.reason))
+            late = any(getattr(p, "sell", "") for p in advice.items) or \
+                advice.items[0].name.lower() == "keep build"
+            lines.append([("BUILD SWAPS" if late else "NEXT ITEMS", "head")])
+            for i, pick in enumerate(advice.items, start=1):  # number = build order
+                lines.append(self._item_line(i, pick))
         self._render(lines)
 
     def collapse(self) -> None:
-        """Na het respawnen: enkel het eerste itemadvies blijft staan, op één regel."""
+        """After respawning: only the first item stays, on one line."""
         if self.last_items:
-            self._render([self._pick("1.", "rank", self.last_items[0].name, "")])
+            first = self.last_items[0]
+            self._render([[(p, t) for p, t in self._item_line(1, first) if t != "reason"]])
         else:
             self._render([])
 
@@ -203,8 +209,8 @@ class Overlay:
             self.root.withdraw()
 
     def _keep_on_top(self) -> None:
-        # De game kan het venster naar achter duwen. Zet het af en toe terug bovenaan, zonder
-        # focus te nemen of iets te hertekenen (dat kon de game kort laten haperen).
+        # The game can push the window back. Put it on top every now and then, without
+        # taking focus or redrawing anything (that could make the game stutter briefly).
         if self.visible:
             if sys.platform == "win32":
                 import ctypes

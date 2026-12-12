@@ -1,8 +1,8 @@
-"""Exacte ability-scalings en ARAM-balansaanpassingen uit de officiële LoL-wiki.
+"""Exact ability scalings and ARAM balance changes from the official LoL wiki.
 
-- Abilities:  Template:Data_<Champion>/<Ability>  (wikitekst met o.a. '|leveling = ...')
-- ARAM-balans: Module:ChampionData/data           (["aram"] = { ["dmg_dealt"] = 0.95, ... })
-Alles wordt per patch op schijf gecachet, dus elke champion wordt maar één keer opgehaald.
+- Abilities:    Template:Data_<Champion>/<Ability>  (wikitext with e.g. '|leveling = ...')
+- ARAM balance: Module:ChampionData/data            (["aram"] = { ["dmg_dealt"] = 0.95, ... })
+Everything is cached on disk per patch, so each champion is only fetched once.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _get_text(url: str) -> str:
         return resp.read().decode("utf-8")
 
 
-# -- wikitekst naar platte tekst ------------------------------------------------
+# -- wikitext to plain text ------------------------------------------------------
 _TEMPLATE = re.compile(r"\{\{([^{}]*)\}\}")
 
 
@@ -38,7 +38,7 @@ def _render_template(inner: str) -> str:
         return ""
     if name == "st" and len(args) >= 2:          # {{st|Physical Damage|20 to 120 ...}}
         return f"{args[0]}: {args[1]}"
-    if name in ("tip", "sti"):                    # {{tip|ability|basic abilities}} -> weergavetekst
+    if name in ("tip", "sti"):                    # {{tip|ability|basic abilities}} -> display text
         return args[-1]
     if name == "ai" and len(args) >= 3:           # {{ai|Void Seeker 2|Kai'Sa|evolved}}
         return args[2]
@@ -47,12 +47,12 @@ def _render_template(inner: str) -> str:
 
 def wikitext_to_plain(text: str) -> str:
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    for _ in range(12):                           # geneste templates van binnen naar buiten
+    for _ in range(12):                           # nested templates from the inside out
         new = _TEMPLATE.sub(lambda m: _render_template(m.group(1)), text)
         if new == text:
             break
         text = new
-    text = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", text)   # [[link|tekst]] -> tekst
+    text = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", text)   # [[link|text]] -> text
     text = re.sub(r"<br\s*/?>", " ", text)
     text = re.sub(r"<[^>]+>", "", text)
     text = text.replace("'''", "").replace("''", "")
@@ -60,7 +60,7 @@ def wikitext_to_plain(text: str) -> str:
 
 
 def parse_ability_page(raw: str) -> dict[str, str]:
-    """Haalt de '|veld = waarde'-regels uit een Data_-template."""
+    """Extracts the '|field = value' lines from a Data_ template."""
     fields: dict[str, str] = {}
     key = None
     for line in raw.splitlines():
@@ -89,9 +89,9 @@ def format_ability(fields: dict[str, str]) -> str:
     return " | ".join(out)
 
 
-# -- ophalen met cache -------------------------------------------------------------
+# -- fetching with a cache ---------------------------------------------------------
 def ability_text(version: str, champion: str, ability: str) -> str | None:
-    """Platte tekst met beschrijving + scalings, of None als de wiki-pagina niet bestaat."""
+    """Plain text with description + scalings, or None if the wiki page doesn't exist."""
     CACHE_DIR.mkdir(exist_ok=True)
     cache = CACHE_DIR / f"wiki-{version}.json"
     key = f"{champion}/{ability}"
@@ -104,8 +104,8 @@ def ability_text(version: str, champion: str, ability: str) -> str | None:
     try:
         text = format_ability(parse_ability_page(_get_text(url))) or None
     except Exception:
-        return None  # niet cachen: volgende keer opnieuw proberen
-    with _CACHE_LOCK:  # opnieuw inlezen: andere threads kunnen intussen geschreven hebben
+        return None  # don't cache: try again next time
+    with _CACHE_LOCK:  # read again: other threads may have written in the meantime
         data = json.loads(cache.read_text("utf-8")) if cache.exists() else {}
         data[key] = text
         cache.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -113,7 +113,7 @@ def ability_text(version: str, champion: str, ability: str) -> str | None:
 
 
 def parse_aram_modifiers(lua: str) -> dict[str, dict[str, float]]:
-    """{'Ezreal': {'dmg_dealt': 1.0, ...}, ...} uit Module:ChampionData/data."""
+    """{'Ezreal': {'dmg_dealt': 1.0, ...}, ...} from Module:ChampionData/data."""
     result: dict[str, dict[str, float]] = {}
     chunks = re.split(r'^  \["(.+?)"\]\s*=\s*\{', lua, flags=re.M)
     for name, body in zip(chunks[1::2], chunks[2::2]):
@@ -140,8 +140,8 @@ def aram_modifiers(version: str) -> dict[str, dict[str, float]]:
 
 
 def format_modifiers(mods: dict[str, float]) -> str:
-    """'damage gedaan 95%, damage gekregen 105%' (alleen wat afwijkt van normaal)."""
-    labels = {"dmg_dealt": "damage gedaan", "dmg_taken": "damage gekregen", "healing": "healing",
+    """'damage dealt 95%, damage taken 105%' (only what differs from normal)."""
+    labels = {"dmg_dealt": "damage dealt", "dmg_taken": "damage taken", "healing": "healing",
               "shielding": "shields", "ability_haste": "ability haste", "tenacity": "tenacity",
               "attack_speed": "attack speed", "total_as": "attack speed", "energy_regen": "energy regen", "mana_regen": "mana regen"}
     out = []

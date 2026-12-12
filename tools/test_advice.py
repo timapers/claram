@@ -1,13 +1,14 @@
-"""Test het echte Claude-advies los van de overlay.
+"""Tests the real Claude advice without the overlay.
 
-Gebruik:  python tools/test_advice.py screenshot.png [--state gamestate.json]
+Usage:  python tools/test_advice.py [screenshot.png] [--state gamestate.json]
+  With a screenshot: rates the augment cards (like F7). Without: item advice (like F8).
 
-De gamestate komt, in deze volgorde, uit:
-  1. --state: een bewaarde allgamedata-JSON (de app bewaart er een per game in logs/);
-  2. de lopende game (als League nu draait);
-  3. anders een NAGEMAAKTE game (Ezreal tegen Zed/Soraka/Vlad/Malphite/Kai'Sa).
-     Het advies past dan NIET bij de game op je screenshot: alleen bedoeld om te zien
-     of Claude de kaarten leest.
+The game state comes from, in this order:
+  1. --state: a saved allgamedata JSON (the app saves one per game in logs/);
+  2. the running game (if League is running now);
+  3. otherwise a FAKE game (Ezreal vs Zed/Soraka/Vlad/Malphite/Kai'Sa).
+     The advice then does NOT match the game on your screenshot: only meant to see
+     whether Claude reads the cards.
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("screenshot", nargs="?")
-    parser.add_argument("--state", help="allgamedata-JSON, bv. uit logs/")
+    parser.add_argument("--state", help="allgamedata JSON, e.g. from logs/")
     args = parser.parse_args()
     cfg = load_config()
 
@@ -44,23 +45,23 @@ def main() -> None:
         shot = capture.crop_center(Image.open(args.screenshot).convert("RGB")).jpeg()
 
     if args.state:
-        data, source = json.loads(Path(args.state).read_text("utf-8")), f"bestand {args.state}"
+        data, source = json.loads(Path(args.state).read_text("utf-8")), f"file {args.state}"
     elif (data := LiveClient(cfg.live_client_url).all_game_data()) is not None:
-        source = "lopende game"
+        source = "running game"
     else:
-        data, source = mock_live_client.snapshot(), "NAGEMAAKTE game (advies past niet bij je screenshot!)"
+        data, source = mock_live_client.snapshot(), "FAKE game (advice won't match your screenshot!)"
         data["allPlayers"][0]["isDead"] = True
     state = game_state.parse(data)
     if state is None:
-        sys.exit("Kon jouw champion niet vinden in de gamestate.")
+        sys.exit("Could not find your champion in the game state.")
     patch, items = load_aram_items()
     advisor = Advisor(cfg, items, patch, Champions(patch))
-    print(f"Gamestate uit: {source}\n")
+    print(f"Game state from: {source}\n")
     print(state.summary(), "\n")
     print(advisor.kits_text(state)[:1500], "...\n")
     started = time.monotonic()
     advice = advisor.advise(state, shot)
-    print(f"Antwoord in {time.monotonic() - started:.1f}s")
+    print(f"Answer in {time.monotonic() - started:.1f}s")
     print(advice.model_dump_json(indent=2))
 
 

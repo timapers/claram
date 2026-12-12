@@ -1,4 +1,4 @@
-"""Zet de ruwe allgamedata om naar een compact overzicht voor het advies."""
+"""Turns the raw allgamedata into a compact overview for the advice."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -23,13 +23,14 @@ class Player:
     respawn_timer: float
     items: list[str] = field(default_factory=list)
     spells: list[str] = field(default_factory=list)
+    slots_used: int = 0   # inventory slots taken (0-6, trinket not counted)
 
     @property
     def kda(self) -> str:
         return f"{self.kills}/{self.deaths}/{self.assists}"
 
     def line(self) -> str:
-        items = ", ".join(self.items) if self.items else "geen items"
+        items = ", ".join(self.items) if self.items else "no items"
         return f"{self.champion} (lvl {self.level}, {self.kda}) - {items}"
 
 
@@ -49,18 +50,19 @@ class GameState:
         stats = ", ".join(f"{label} {self.stats[k]:.0f}" if k != "attackSpeed" and k != "critChance"
                           else f"{label} {self.stats[k]:.2f}"
                           for k, label in STAT_KEYS if k in self.stats)
-        status = "DOOD" if self.me.is_dead else "leeft"
+        status = "DEAD" if self.me.is_dead else "alive"
+        full = " - INVENTORY FULL" if self.me.slots_used >= 6 else ""
         lines = [
-            f"Mode: {self.game_mode}, speeltijd {minutes}:{seconds:02d}",
-            f"JIJ: {self.me.champion} lvl {self.me.level}, KDA {self.me.kda}, "
-            f"{self.gold:.0f} goud, {status}",
-            f"  items: {', '.join(self.me.items) or 'geen'}",
+            f"Mode: {self.game_mode}, game time {minutes}:{seconds:02d}",
+            f"YOU: {self.me.champion} lvl {self.me.level}, KDA {self.me.kda}, "
+            f"{self.gold:.0f} gold, {status}",
+            f"  items ({self.me.slots_used}/6 slots{full}): {', '.join(self.me.items) or 'none'}",
             f"  spells: {', '.join(self.me.spells)}",
-            f"  skillpunten: {' '.join(f'{k}{v}' for k, v in self.ability_levels.items()) or '?'}",
+            f"  skill points: {' '.join(f'{k}{v}' for k, v in self.ability_levels.items()) or '?'}",
             f"  stats: {stats}",
-            "TEAMGENOTEN:",
+            "ALLIES:",
             *[f"  {p.line()}" for p in self.allies],
-            "VIJANDEN:",
+            "ENEMIES:",
             *[f"  {p.line()}" for p in self.enemies],
         ]
         return "\n".join(lines)
@@ -70,8 +72,9 @@ def _player(raw: dict) -> Player:
     scores = raw.get("scores") or {}
     spells_raw = raw.get("summonerSpells") or {}
     spells = [s.get("displayName", "?") for s in spells_raw.values() if isinstance(s, dict)]
-    items = [i.get("displayName", "?") for i in sorted(raw.get("items") or [], key=lambda i: i.get("slot", 0))
-             if not i.get("consumable")]
+    raw_items = sorted(raw.get("items") or [], key=lambda i: i.get("slot", 0))
+    items = [i.get("displayName", "?") for i in raw_items if not i.get("consumable")]
+    slots_used = len({i.get("slot") for i in raw_items if 0 <= int(i.get("slot", 6)) <= 5})
     return Player(
         champion=raw.get("championName") or raw.get("rawChampionName") or "?",
         team=raw.get("team", "?"),
@@ -83,6 +86,7 @@ def _player(raw: dict) -> Player:
         respawn_timer=float(raw.get("respawnTimer") or 0.0),
         items=items,
         spells=spells,
+        slots_used=slots_used,
     )
 
 
@@ -99,7 +103,7 @@ def parse(data: dict) -> GameState | None:
     raw_players = data.get("allPlayers") or []
     me_raw = next((p for p in raw_players if _is_me(p, active)), None)
     if me_raw is None:
-        return None  # bv. toeschouwermodus
+        return None  # e.g. spectator mode
     me = _player(me_raw)
     others = [_player(p) for p in raw_players if p is not me_raw]
     game = data.get("gameData") or {}
@@ -118,7 +122,7 @@ def parse(data: dict) -> GameState | None:
 
 
 def find_augment_fields(data, path: str = "") -> list[str]:
-    """Zoekt velden met 'augment' in de naam (om te ontdekken of Riot ze ooit blootstelt)."""
+    """Finds fields with 'augment' in the name (to notice if Riot ever exposes them)."""
     found: list[str] = []
     if isinstance(data, dict):
         for key, value in data.items():

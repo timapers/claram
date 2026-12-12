@@ -1,1 +1,1 @@
-"""ARAM Mayhem coach-overlay."""
+"""ARAM Mayhem coach overlay."""

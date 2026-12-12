@@ -2,17 +2,17 @@
   "claude_model": "sonnet",
   "effort": "low",
 
-  "overlay_anchor": "rechtsboven",
+  "overlay_anchor": "top-right",
   "overlay_x": 8,
   "overlay_y": 46,
   "overlay_width": 400,
   "overlay_opacity": 0.86,
   "font_size": 11,
 
-  "hotkey_analyze": "F7",
-  "hotkey_toggle": "F8",
+  "hotkey_augments": "F7",
+  "hotkey_items": "F8",
+  "hotkey_toggle": "F9",
 
-  "augment_levels": [3, 7, 11, 15],
   "dry_run": false,
   "save_screenshots": true
 }

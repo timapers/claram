@@ -1,4 +1,4 @@
-"""Vraagt Claude om een rangschikking van augments en de volgende items."""
+"""Asks Claude to rate the augment cards on screen, or for the next items."""
 from __future__ import annotations
 
 import base64
@@ -23,24 +23,28 @@ class Pick(BaseModel):
     reason: str
 
 
-RATINGS = ("good", "ok", "bad")   # groen = nemen, geel = waarschijnlijk rerollen, rood = rerollen
+class ItemPick(Pick):
+    sell: str = ""  # item to sell first to make room (only when the inventory is full)
+
+
+RATINGS = ("good", "ok", "bad")   # green = take, yellow = probably reroll, red = reroll
 
 
 class AugmentPick(Pick):
-    x: float               # midden van de kaart in de screenshot, 0 = links, 1 = rechts
+    x: float               # centre of the card in the screenshot, 0 = left, 1 = right
     rating: str = "ok"     # good / ok / bad
-    random_augment: bool = False  # geeft een willekeurige andere augment (resultaat in de chat)
-    effect: str = ""              # korte samenvatting van de kaarttekst, met voorwaarden
-    rerolled: bool = False  # deze kaart werd al gererold (kan niet opnieuw)
+    random_augment: bool = False  # grants a random other augment (result shows in the chat)
+    effect: str = ""              # short summary of the card text, with its conditions
+    rerolled: bool = False  # this card was already rerolled (cannot be rerolled again)
 
 
 class Advice(BaseModel):
     cards_visible: bool
-    cards_top: float = 0.2      # bovenkant van de kaarten in de screenshot (0 = boven)
-    cards_bottom: float = 0.8   # onderkant van de kaarten (zonder reroll-knoppen)
+    cards_top: float = 0.2      # top of the cards in the screenshot (0 = top)
+    cards_bottom: float = 0.8   # bottom of the cards (without reroll buttons)
     augments: list[AugmentPick]
-    items: list[Pick]
-    gained_augment: str = ""  # augment die de chat meldt na een willekeurige augment
+    items: list[ItemPick]
+    gained_augment: str = ""  # augment the chat reports after a random augment
 
 
 class AdviceError(Exception):
@@ -70,8 +74,9 @@ SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"name": {"type": "string"}, "reason": {"type": "string"}},
-                "required": ["name", "reason"],
+                "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
+                               "sell": {"type": "string"}},
+                "required": ["name", "reason", "sell"],
                 "additionalProperties": False,
             },
         },
@@ -82,80 +87,99 @@ SCHEMA = {
 }
 
 SYSTEM_PROMPT = """\
-Je bent een coach voor League of Legends ARAM: Mayhem, die in een kleine overlay \
-meekijkt met een ervaren speler. De speler wil spelen, niet lezen: wees extreem kort.
+You are a coach for League of Legends ARAM: Mayhem, watching along in a small overlay \
+with an experienced player. The player wants to play, not read: be extremely brief.
 
-Over ARAM: Mayhem
-- ARAM op de Howling Abyss, met augments. Keuzeschermen bij de start (level 3) en op \
-level 7, 11 en 15 (sommige Headliners geven extra schermen of 4 opties).
-- Elk scherm toont 3 augments (soms 4) van dezelfde tier: Silver, Gold of Prismatic. \
-Elke kaart kan 1 keer gererold worden naar een andere augment van dezelfde tier.
-- Geen runes; sommige keystone-effecten bestaan als augments. Geen Exhaust.
-- Er zijn Mayhem-specifieke items en Stat Bonus-anvils.
+About ARAM: Mayhem
+- ARAM on the Howling Abyss, with augments. Choice screens at the start (level 3) and at \
+levels 7, 11 and 15 (some Headliners give extra screens or 4 options).
+- Each screen shows 3 augments (sometimes 4) of the same tier: Silver, Gold or Prismatic. \
+Each card can be rerolled once into another augment of the same tier.
+- No runes; some keystone effects exist as augments. No Exhaust.
+- There are Mayhem-specific items and Stat Bonus anvils.
+- The player has 6 item slots. Gold keeps coming, so late in the game the inventory fills up \
+and items have to be sold to buy better ones (selling returns part of the price).
 
-Je krijgt de gamestate (jouw champion, stats, items, teamgenoten, vijanden met hun \
-items en KDA) en soms een screenshot van het midden van het scherm.
+You get the game state (your champion, stats, items and slots, allies, enemies with their \
+items and KDA). The player asks either to rate the augment cards (with a screenshot of the \
+middle of the screen) or for the next items (no screenshot).
 
-Wat je teruggeeft
-- cards_visible: true alleen als de screenshot duidelijk augmentkaarten toont om uit te kiezen.
-- augments: als er kaarten zichtbaar zijn, ALLE aangeboden kaarten, beste eerst, met de \
-naam exact zoals op de kaart. x = horizontale positie van het midden van die kaart in \
-de screenshot (0 = linkerrand, 1 = rechterrand). Anders een lege lijst.
-- cards_top / cards_bottom: verticale positie van de bovenkant en onderkant van de \
-kaarten zelf (zonder reroll- of andere knoppen), als fractie van de hoogte van de \
-screenshot (0 = boven, 1 = onder). Zonder kaarten: 0 en 0.
-- rating (per kaart): elke kaart kan 1 keer gererold worden; je verliest ze dan en krijgt \
-een willekeurige andere augment van dezelfde tier. Beoordeel elke kaart afzonderlijk:
-  - "good": sterke keuze voor deze champion en build, houden;
-  - "ok": bruikbaar, maar een gemiddelde andere augment van deze tier is waarschijnlijk \
-beter (waarschijnlijk rerollen);
-  - "bad": past slecht, zeker rerollen.
-  Meerdere kaarten mogen dezelfde rating hebben (bv. drie keer "good"). Bij de Headliner \
-Command Line (Hacked Rerolls) wordt een gererolde kaart een tier beter: wees dan strenger.
-- effect (per kaart): wat de kaart doet, overgenomen van de kaarttekst, maximaal 20 \
-woorden. Neem voorwaarden en beloningen altijd exact over: welke items je moet kopen of \
-bezitten, wat je ervoor krijgt (bv. "Quest: koop Rabadon's Deathcap en Zhonya's \
-Hourglass, krijg Wooglet's Witchcap").
-- random_augment (per kaart): true als die kaart je een willekeurige andere augment geeft \
-(bv. een "roll" naar een willekeurige Prismatic, of een transmute). De game meldt dan in de \
-chat welke augment de speler kreeg. Anders false.
-- gained_augment: alleen als er een chat-screenshot meegestuurd wordt: de exacte naam van de \
-augment die de chat meldt dat de speler net kreeg. Anders een lege string.
-- items: (alleen als daarom gevraagd wordt) de volgende 3 items in koopvolgorde, \
-rekening houdend met wat de speler al heeft, zijn augments en de vijanden (bv. anti-heal \
-tegen veel healing, armor tegen veel AD, MR tegen veel AP, tenacity tegen veel CC). \
-Gebruik de exacte itemnamen uit de lijst hieronder (of een Mayhem-item als dat duidelijk \
-beter is). Geen items die de speler al heeft.
-- reason bij augments: Nederlands, maximaal 6 woorden, concreet (bv. "sustain tegen 3 \
-assassins", "synergie met je on-hit").
-- reason bij items: Nederlands, maximaal 10 woorden: waarom, of in welke situatie \
-(bv. "eerst: anti-heal tegen Soraka en Vlad", "als Zed blijft snowballen", \
-"later, voor meer burst in teamfights").
+What you return
+- cards_visible: true only if the screenshot clearly shows augment cards to choose from.
+- augments: if cards are visible, ALL offered cards, best first, with the name exactly as \
+on the card. x = horizontal position of the centre of that card in the screenshot \
+(0 = left edge, 1 = right edge). Otherwise an empty list.
+- cards_top / cards_bottom: vertical position of the top and bottom of the cards \
+themselves (without reroll or other buttons), as a fraction of the screenshot height \
+(0 = top, 1 = bottom). Without cards: 0 and 0.
+- rating (per card): each card can be rerolled once; the player then loses it and gets a \
+random other augment of the same tier. Rate each card on its own:
+  - "good": strong pick for this champion and build, keep;
+  - "ok": usable, but an average other augment of this tier is probably better \
+(probably reroll);
+  - "bad": poor fit, definitely reroll.
+  Several cards may share a rating (e.g. three times "good"). With the Headliner Command \
+Line (Hacked Rerolls) a rerolled card goes up a tier: be stricter then.
+- effect (per card): what the card does, taken from the card text, at most 20 words. \
+Always copy conditions and rewards exactly: which items to buy or own, what you get for \
+it (e.g. "Quest: own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's Witchcap").
+- random_augment (per card): true if the card grants a random other augment (e.g. a \
+"roll" into a random Prismatic, or a transmute). The game then reports in the chat which \
+augment the player got. Otherwise false.
+- gained_augment: only when a chat screenshot is included: the exact name of the augment \
+the chat says the player just got. Otherwise an empty string.
+- items: (only when asked) the next 3 items in buy order, taking into account what the \
+player already has, their augments and the enemies (e.g. anti-heal against lots of \
+healing, armor against lots of AD, MR against lots of AP, tenacity against lots of CC). \
+Use the exact item names from the list below (or a Mayhem item if clearly better). No \
+items the player already has.
+- sell (per item): if buying that item needs a free slot and the inventory is full (or \
+will be full after the earlier items in your list), the exact name of the item to sell \
+for it; otherwise an empty string. Sell the item that adds least now: first starter \
+items (Doran's, Guardian's), then the weakest item for this game; boots only very late \
+and only if the upgrade is clearly worth more. Never sell an item a quest augment still \
+needs. If nothing is worth replacing, say so in the reason of a single item.
+- LATE GAME (the request says so: inventory full, usually all augments picked): the player \
+does not want the standard next items but the finished build optimized for THIS game. Look \
+at the whole build together with the player's augments (items that amplify an augment, \
+e.g. Sheen items with Spellblade Echo, are worth more; never sell an item a quest augment \
+needs or that an augment turns into something stronger), against the enemies (damage \
+types, healing, shields, CC, dive, tanks, burst vs sustained damage) and next to the \
+allies (what they already cover: anti-heal, armor shred, frontline, peel). Return the swaps worth making, most impactful first, each \
+with sell = the current item it replaces: the weakest item for this matchup, not just the \
+cheapest. Fewer than 3 is fine. If the build is already right, return a single entry with \
+name "Keep build", sell empty, and the reason.
+- reason for augments: English, at most 6 words, concrete (e.g. "sustain vs 3 assassins", \
+"synergy with your on-hit").
+- reason for items: English, at most 10 words: why, or in which situation (e.g. "first: \
+anti-heal vs Soraka and Vlad", "if Zed keeps snowballing", "later, more teamfight burst").
 
-Regels
-- Je geeft een beoordeling; de speler beslist zelf.
-- Noem geen winrates of percentages.
-- Weeg in deze volgorde: synergie met de kit (gebruik de scalings: AP-, AD- of \
-HP-scaling, on-hit, ability-spam...) en met de augments en items die de speler al heeft; \
-daarna de vijandelijke compositie; daarna de teamcompositie.
-- Controleer bij elke augment eerst of de kit dat effect AL heeft. Een augment die iets \
-geeft wat de champion al van zichzelf heeft, is bijna waardeloos en krijgt "bad". \
-Voorbeelden: "abilities kunnen critten" op Gangplank (Q en de vaten critten al; R is magic \
-damage met lage ratio), extra on-hit voor een champion zonder auto-attacks, of mana-effecten \
-voor een champion zonder mana. Kijk ook welk deel van de kit het effect echt raakt \
-(welk damagetype, welke ratio's).
-- Vraagt een augment die de speler al heeft om bepaalde items te kopen of te bezitten \
-(bv. een quest die je een beter item geeft), plan die items dan in het itemadvies in, \
-tenzij ze echt niet passen. Zet in de reason dat het voor de quest is en wat het oplevert. \
-Houd bij het beoordelen van zo'n augment rekening met hoe goed die items bij de champion passen.
-- Augments die samen sterk zijn (een set, of effecten die elkaar versterken) mogen \
-zwaar doorwegen.
+Rules
+- You give a rating; the player decides.
+- Never mention win rates or percentages.
+- Look at the allies' items too: don't duplicate what the team already covers (e.g. a \
+second anti-heal) unless it clearly helps.
+- Weigh in this order: synergy with the kit (use the scalings: AP, AD or HP scaling, \
+on-hit, ability spam...) and with the augments and items the player already has; then \
+the enemy composition; then the team composition.
+- For every augment, first check whether the kit ALREADY has that effect. An augment that \
+gives what the champion already has on its own is nearly worthless and gets "bad". \
+Examples: "abilities can crit" on Gangplank (Q and the barrels already crit; R is magic \
+damage with a low ratio), extra on-hit for a champion without auto attacks, or mana \
+effects for a champion without mana. Also check which part of the kit the effect really \
+hits (which damage type, which ratios).
+- If an augment the player already has asks to buy or own certain items (e.g. a quest that \
+gives a better item), plan those items into the item advice unless they really don't fit. \
+Say in the reason that it's for the quest and what it gives. When rating such an augment, \
+consider how well those items suit the champion.
+- Augments that are strong together (a set, or effects that amplify each other) may weigh \
+heavily.
 """
 
 
 def _build_system(items: list[str], patch: str) -> str:
-    item_block = "\n".join(items) if items else "(itemlijst niet beschikbaar; gebruik je eigen kennis)"
-    return f"{SYSTEM_PROMPT}\nAlle afgewerkte items op ARAM (patch {patch}):\n{item_block}"
+    item_block = "\n".join(items) if items else "(item list unavailable; use your own knowledge)"
+    return f"{SYSTEM_PROMPT}\nAll finished items on ARAM (patch {patch}):\n{item_block}"
 
 
 def _image(jpeg: bytes) -> dict:
@@ -176,20 +200,20 @@ class Advisor:
         self._kits_key = ()
 
     def kits_text(self, state: GameState) -> str:
-        """Kits van alle 10 champions; blijft per game gelijk (en dus cachebaar)."""
+        """Kits of all 10 champions; stays the same for the whole game (so it can be cached)."""
         names = (state.me.champion, *[p.champion for p in state.allies], *[p.champion for p in state.enemies])
         if self.champions is None:
             return ""
         if names != self._kits_key:
             def block(title: str, champs) -> str:
-                kits = [self.champions.kit(c) or f"{c}: (kit onbekend, gebruik je eigen kennis)" for c in champs]
+                kits = [self.champions.kit(c) or f"{c}: (kit unknown, use your own knowledge)" for c in champs]
                 return f"{title}\n" + "\n".join(kits)
             self._kits_text = "\n\n".join([
-                "Kits van deze game (actuele patch, scalings van de LoL-wiki; ontbreekt een "
-                "getal, vul het aan uit je eigen kennis):",
-                block("JOUW CHAMPION", [state.me.champion]),
-                block("TEAMGENOTEN", [p.champion for p in state.allies]),
-                block("VIJANDEN", [p.champion for p in state.enemies]),
+                "Kits in this game (current patch, scalings from the LoL wiki; if a number is "
+                "missing, fill it in from your own knowledge):",
+                block("YOUR CHAMPION", [state.me.champion]),
+                block("ALLIES", [p.champion for p in state.allies]),
+                block("ENEMIES", [p.champion for p in state.enemies]),
             ])
             self._kits_key = names
         return self._kits_text
@@ -198,35 +222,40 @@ class Advisor:
                       owned: list[str] | None = None,
                       rerolled: list[int] | None = None,
                       chat: tuple[bytes, str] | None = None) -> list[dict]:
-        parts = [f"Gamestate:\n{state.summary()}",
-                 "Augments die de speler al heeft: " + ("; ".join(owned) if owned else "nog geen")
-                 + (" ('onbekend' = gekozen maar niet herkend)" if owned and "onbekend" in owned else "")]
+        parts = [f"Game state:\n{state.summary()}",
+                 "Augments the player already has: " + ("; ".join(owned) if owned else "none yet")
+                 + (" ('unknown' = picked but not recognized)" if owned and "unknown" in owned else "")]
         if screenshot and rerolled:
-            pos = ", ".join(f"{i + 1}e van links" for i in sorted(rerolled))
-            parts.append(f"Al gererold op dit scherm (kan niet opnieuw): de kaart op positie {pos}.")
+            pos = ", ".join(_ordinal(i + 1) for i in sorted(rerolled))
+            parts.append(f"Already rerolled on this screen (cannot be rerolled again): "
+                         f"the {pos} card from the left.")
         if screenshot:
-            parts.append("Screenshot: zijn er augmentkaarten zichtbaar, lees en rangschik ze en "
-                         "laat items LEEG (itemadvies volgt nadat de speler gekozen heeft). "
-                         "Zijn er geen kaarten zichtbaar, geef dan de volgende items.")
+            parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
+                         "Leave items EMPTY. If no cards are visible, set cards_visible to false.")
+        elif state.me.slots_used >= 6:
+            parts.append(f"Request: ITEMS - LATE GAME ({len(owned or [])} augments, inventory "
+                         "full). Optimize the finished build for the player's augments, these enemies and these allies: the "
+                         "swaps worth making (augments empty), or \"Keep build\".")
         else:
-            parts.append("Geen screenshot: geef alleen de volgende items (augments leeg), "
-                         "afgestemd op de augments die de speler al heeft.")
+            parts.append("Request: ITEMS. Give only the next items (augments empty), tuned to the "
+                         "augments the player already has.")
         content: list[dict] = []
         if screenshot:
             content.append(_image(screenshot))
         if chat:
             content.append(_image(chat[0]))
-            parts.append(f"{'Tweede' if screenshot else 'Enige'} afbeelding: de chat linksonder, "
-                         f"net nadat de speler '{chat[1]}' koos, een augment die een willekeurige "
-                         "augment geeft. Zet in gained_augment welke augment de chat meldt dat de "
-                         "speler kreeg (exacte naam), of een lege string als je het niet ziet. "
-                         "Gebruik die augment ook voor het itemadvies.")
+            parts.append(f"{'Second' if screenshot else 'Only'} image: the chat at the bottom left, "
+                         f"just after the player picked '{chat[1]}', an augment that grants a random "
+                         "augment. Put the augment the chat says the player got in gained_augment "
+                         "(exact name), or an empty string if you can't see it. Also use that "
+                         "augment for the advice.")
         content.append({"type": "text", "text": "\n\n".join(parts)})
         return content
 
     def advise(self, state: GameState, screenshot: bytes | None,
                owned: list[str] | None = None, rerolled: list[int] | None = None,
                chat: tuple[bytes, str] | None = None) -> Advice:
+        """With a screenshot: rate the augment cards. Without: the next items."""
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None)
             if chat:
@@ -237,25 +266,30 @@ class Advisor:
         for pick in advice.augments:
             if pick.rating not in RATINGS:
                 pick.rating = "ok"
-        # Markeer kaarten die al gererold werden (positie = volgorde van links).
+        # Mark cards that were already rerolled (position = order from the left).
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
             advice.augments[i].rerolled = bool(rerolled and pos in rerolled)
+        if screenshot:
+            advice.items = []
         advice.items = advice.items[:3]
+        for pick in advice.items:
+            if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
+                pick.sell = ""
         return advice
 
-    # -- via Claude Code (je Claude Pro/Max-abonnement) -------------------------
+    # -- through Claude Code (your Claude Pro/Max subscription) ------------------
     def _claude_exe(self) -> str:
         exe = self.cfg.claude_path or shutil.which("claude")
         if not exe:
-            raise AdviceError("Claude Code niet gevonden (zie README)")
+            raise AdviceError("Claude Code not found (see README)")
         return exe
 
     def _system_file(self, state: GameState) -> Path:
-        """Instructies + itemlijst + kits van deze game in één vaste systeemprompt.
+        """Instructions + item list + kits of this game in one fixed system prompt.
 
-        Die blijft de hele game identiek, dus Claude Code kan hem cachen: per vraag gaat
-        alleen de gamestate + screenshot er 'vers' bij.
+        It stays identical for the whole game, so Claude Code can cache it: each request
+        only adds the game state (+ screenshot) as new input.
         """
         text = f"{self.system}\n\n{self.kits_text(state)}".strip()
         path = Path(__file__).resolve().parent.parent / "cache" / "system-prompt.txt"
@@ -267,9 +301,9 @@ class Advisor:
     def _call_claude_code(self, state: GameState, screenshot: bytes | None,
                           owned: list[str] | None, rerolled: list[int] | None = None,
                           chat: tuple[bytes, str] | None = None) -> Advice:
-        """Eén niet-interactieve Claude Code-call (`claude -p`), ingelogd met je abonnement.
+        """One non-interactive Claude Code call (`claude -p`), signed in with your subscription.
 
-        Geen tools, geen sessiegeschiedenis, geen projectinstellingen: alleen deze vraag.
+        No tools, no session history, no project settings: just this question.
         """
         cmd = [
             self._claude_exe(), "-p",
@@ -282,11 +316,11 @@ class Advisor:
         ]
         message = {"type": "user", "message": {
             "role": "user", "content": self._user_content(state, screenshot, owned, rerolled, chat)}}
-        # Zonder deze variabelen gebruikt Claude Code je abonnement i.p.v. API-tegoed.
+        # Without these variables Claude Code uses your subscription instead of API credit.
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
         workdir = Path(__file__).resolve().parent.parent / "cache"
         workdir.mkdir(exist_ok=True)
-        # Geen consolevenster en lagere prioriteit, zodat de game voorrang krijgt.
+        # No console window and a lower priority, so the game comes first.
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
                  if sys.platform == "win32" else 0)
         try:
@@ -294,9 +328,9 @@ class Advisor:
                                   text=True, encoding="utf-8", env=env, cwd=workdir,
                                   timeout=60, creationflags=flags)
         except subprocess.TimeoutExpired as e:
-            raise AdviceError("Claude Code reageerde niet op tijd") from e
+            raise AdviceError("Claude Code did not answer in time") from e
         except OSError as e:
-            raise AdviceError("Claude Code kon niet starten") from e
+            raise AdviceError("Claude Code could not start") from e
 
         result = None
         for line in proc.stdout.splitlines():
@@ -308,42 +342,49 @@ class Advisor:
                 result = event
         if result is None:
             err = (proc.stderr or proc.stdout or "").strip().splitlines()
-            hint = err[-1][:120] if err else f"exitcode {proc.returncode}"
+            hint = err[-1][:120] if err else f"exit code {proc.returncode}"
             if "login" in hint.lower() or "auth" in hint.lower():
-                raise AdviceError("niet ingelogd: voer 'claude' uit en log in")
+                raise AdviceError("not signed in: run 'claude' and log in")
             raise AdviceError(f"Claude Code: {hint}")
         if result.get("is_error"):
             status = result.get("api_error_status")
             text = str(result.get("result") or "")
             if status == 429 or "limit" in text.lower():
-                raise AdviceError("limiet van je abonnement bereikt")
+                raise AdviceError("subscription usage limit reached")
             if status in (401, 403):
-                raise AdviceError("niet ingelogd: voer 'claude' uit en log in")
-            raise AdviceError(f"Claude Code-fout: {text[:80] or status}")
+                raise AdviceError("not signed in: run 'claude' and log in")
+            raise AdviceError(f"Claude Code error: {text[:80] or status}")
         self.last_usage = result.get("usage") or {}
         data = result.get("structured_output")
         if data is None:
             try:
                 data = json.loads(result.get("result") or "")
             except ValueError as e:
-                raise AdviceError("onleesbaar antwoord") from e
+                raise AdviceError("unreadable answer") from e
         try:
             return Advice.model_validate(data)
         except ValueError as e:
-            raise AdviceError("onleesbaar antwoord") from e
+            raise AdviceError("unreadable answer") from e
+
+
+def _ordinal(n: int) -> str:
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(n, "th")
+    return f"{n}{suffix}"
 
 
 def _fake_advice(state: GameState, with_cards: bool) -> Advice:
     time.sleep(1.0)
-    augments = [AugmentPick(name="Testaugment A", reason="past bij je kit", x=0.5, rating="good"),
-                AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2, rating="ok"),
-                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, rating="bad",
-                            random_augment=True, effect="krijg een willekeurige Prismatic")
+    augments = [AugmentPick(name="Testaugment A", reason="fits your kit", x=0.5, rating="good"),
+                AugmentPick(name="Testaugment B", reason="good vs their burst", x=0.2, rating="ok"),
+                AugmentPick(name="Testaugment C", reason="little synergy", x=0.8, rating="bad",
+                            random_augment=True, effect="get a random Prismatic")
                 ] if with_cards else []
+    full = state.me.slots_used >= 6
     items = [] if with_cards else [
-        Pick(name="Mercury's Treads", reason=f"eerst: {len(state.enemies)} vijanden met CC"),
-        Pick(name="Mortal Reminder", reason="tegen de healing van Soraka en Vlad"),
-        Pick(name="Maw of Malmortius", reason="als hun magic burst te veel wordt")]
+        ItemPick(name="Mercury's Treads", reason=f"first: {len(state.enemies)} enemies with CC"),
+        ItemPick(name="Mortal Reminder", reason="vs the healing of Soraka and Vlad",
+                 sell=state.me.items[0] if full and state.me.items else ""),
+        ItemPick(name="Maw of Malmortius", reason="if their magic burst gets too much")]
     return Advice(cards_visible=with_cards, cards_top=0.2 if with_cards else 0,
                   cards_bottom=0.75 if with_cards else 0, augments=augments,
                   items=items)

@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import pytest
 
 import mock_live_client
-from aram_coach import game_state, triggers
+from aram_coach import game_state
 from aram_coach.advisor import SCHEMA, Advice, Advisor
 from aram_coach.config import Config
 from aram_coach.hotkeys import _vk
@@ -29,7 +29,7 @@ def test_parse_splits_teams():
     assert len(s.allies) == 4 and len(s.enemies) == 5
     assert all(p.team == "CHAOS" for p in s.enemies)
     text = s.summary()
-    assert "JIJ: Ezreal" in text and "Zed" in text and "AD 132" in text
+    assert "YOU: Ezreal" in text and "Zed" in text and "AD 132" in text
 
 
 def test_parse_matches_on_summoner_name_without_riot_id():
@@ -47,36 +47,6 @@ def test_parse_spectator_returns_none():
 
 def test_find_augment_fields():
     assert game_state.find_augment_fields({"a": [{"Augments": []}]}) == ["a[0].Augments"]
-
-
-def test_triggers_full_flow():
-    t = triggers.TriggerState([3, 7, 11, 15])
-    # start: fontein, level 3 -> augment
-    assert t.update(make_state(3, game_time=2), 0) == [triggers.AUGMENT]
-    assert t.update(make_state(3, game_time=3), 1) == []          # al bezig
-    t.on_augment_result(3, True, 2)
-    assert t.update(make_state(3, game_time=70), 10) == []
-    # level 7 bereikt terwijl je leeft: nog niets
-    assert t.update(make_state(7, game_time=80), 11) == []
-    # sterven -> augment (niet ook nog items)
-    assert t.update(make_state(7, dead=True, game_time=90), 12) == [triggers.AUGMENT]
-    t.on_augment_result(7, False, 13)                              # kaarten nog niet zichtbaar
-    assert t.update(make_state(7, dead=True, game_time=91), 14) == []   # wacht retry-delay
-    assert t.update(make_state(7, dead=True, game_time=93), 16) == [triggers.AUGMENT]
-    t.on_augment_result(7, True, 17)
-    # respawn
-    assert t.update(make_state(7, game_time=100), 20) == [triggers.RESPAWNED]
-    # sterven zonder drempel -> enkel items
-    assert t.update(make_state(8, dead=True, game_time=150), 30) == [triggers.ITEMS]
-
-
-def test_triggers_give_up_after_misses():
-    t = triggers.TriggerState([3, 7])
-    t.handled.add(3)
-    for i in range(triggers.MAX_MISSES):
-        assert t.update(make_state(7, dead=True, game_time=100), 100 + i * 10) == [triggers.AUGMENT]
-        t.on_augment_result(7, False, 101 + i * 10)
-    assert 7 in t.handled
 
 
 def test_filter_items():
@@ -102,9 +72,10 @@ def test_advisor_dry_run_and_owned_augments():
     adv = Advisor(Config(dry_run=True), ["Kraken Slayer (3000): x"], "26.24")
     a = adv.advise(make_state(), b"jpeg", ["Augment X"])
     assert a.cards_visible and a.augments[0].name == "Testaugment A" and 0 <= a.augments[0].x <= 1
-    content = adv._user_content(make_state(), b"jpeg", ["Augment X", "onbekend"])
+    content = adv._user_content(make_state(), b"jpeg", ["Augment X", "unknown"])
     assert content[0]["type"] == "image"
-    assert "al heeft: Augment X; onbekend" in content[1]["text"]
+    assert "already has: Augment X; unknown" in content[1]["text"]
+    assert "Request: AUGMENTS" in content[1]["text"] and not a.items
     assert "patch 26.24" in adv.system
 
 
@@ -126,10 +97,10 @@ def test_clean_tooltip():
 
 
 def test_skill_levels_in_summary():
-    assert "skillpunten: Q2 W1 E1 R0" in make_state(3).summary()
+    assert "skill points: Q2 W1 E1 R0" in make_state(3).summary()
 
 
-# -- augmentkeuzes via klikken ------------------------------------------------
+# -- augment picks through clicks ---------------------------------------------
 import random
 
 from PIL import Image
@@ -142,7 +113,7 @@ CARD_XS = [0.3, 0.5, 0.7]
 
 
 def _noise(seed, size):
-    """Willekeurige blokken (zoals kaartart of de spelwereld, niet pixelruis)."""
+    """Random blocks (like card art or the game world, not pixel noise)."""
     rnd = random.Random(seed)
     small = (max(1, size[0] // 20), max(1, size[1] // 20))
     raw = bytes(rnd.randrange(256) for _ in range(small[0] * small[1] * 3))
@@ -170,21 +141,21 @@ def thumb(img):
 
 def test_card_at_maps_clicks():
     t, shot = make_tracker()
-    assert [c.name for c in t.round.cards] == ["A", "B", "C"]          # links -> rechts
+    assert [c.name for c in t.round.cards] == ["A", "B", "C"]          # left -> right
     assert t.card_at(100 + int(W * 0.31), 50 + H // 2) == 0
     assert t.card_at(100 + int(W * 0.69), 50 + H // 2) == 2
-    assert t.card_at(100 + int(W * 0.05), 50 + H // 2) is None          # naast de kaarten
-    assert t.card_at(100 + int(W * 0.5), 50 + int(H * 0.92)) is None    # onder de kaart (reroll/verberg)
+    assert t.card_at(100 + int(W * 0.05), 50 + H // 2) is None          # next to the cards
+    assert t.card_at(100 + int(W * 0.5), 50 + int(H * 0.92)) is None    # below the card (reroll/hide)
 
 
 def test_classify_pick_hide_reroll_and_noise():
     t, shot = make_tracker()
     before = shot.thumb()
-    world = thumb(_noise(99, (W, H)))                                   # scherm dicht: spelwereld
-    assert t.classify(before, world, 1) == (PICKED, 1)                  # klik op kaart 2
-    assert t.classify(before, world, None) == (HIDDEN, None)            # klik op 'verbergen'
-    rerolled = thumb(screen([1, 7, 3]))                                 # middelste kaart nieuw
-    assert t.classify(before, rerolled, None) == (REROLL, 1)            # klik op reroll-knop
+    world = thumb(_noise(99, (W, H)))                                   # screen closed: game world
+    assert t.classify(before, world, 1) == (PICKED, 1)                  # click on card 2
+    assert t.classify(before, world, None) == (HIDDEN, None)            # click on 'hide'
+    rerolled = thumb(screen([1, 7, 3]))                                 # middle card is new
+    assert t.classify(before, rerolled, None) == (REROLL, 1)            # click on reroll button
     hover = thumb(screen([1, 2, 3], background=(48, 48, 58)))
     assert t.classify(before, hover, 1) == (None, None)
     assert t.record_pick(1) == "B" and t.owned == ["B"] and not t.is_open()
@@ -194,7 +165,7 @@ def test_hide_and_reopen():
     t, shot = make_tracker()
     t.hide()
     assert t.is_hidden() and not t.is_open()
-    assert not t.expire(t.round.opened_at + 1000)                       # verborgen: verloopt niet
+    assert not t.expire(t.round.opened_at + 1000)                       # hidden: does not expire
     assert not t.looks_open_again(thumb(_noise(99, (W, H))))
     assert t.looks_open_again(thumb(screen([1, 2, 3])))
     t.reopen()
@@ -204,14 +175,14 @@ def test_hide_and_reopen():
 def test_round_expires_as_unknown():
     t, _ = make_tracker()
     assert t.expire(t.round.opened_at + 1000)
-    assert t.owned == ["onbekend"]
+    assert t.owned == ["unknown"]
 
 
 def test_reroll_with_same_card_frame():
-    """Kaarten van dezelfde tier: zelfde kader, alleen het icoon in het midden verandert."""
+    """Cards of the same tier: same frame, only the icon in the middle changes."""
     t = AugmentTracker()
     def framed(icon_seeds):
-        img = screen([5, 5, 5])                                          # identieke 'kaders'
+        img = screen([5, 5, 5])                                          # identical 'frames'
         for x, seed in zip(CARD_XS, icon_seeds):
             img.paste(_noise(seed, (90, 90)), (int(W * x) - 45, int(H * 0.35)))
         return img
@@ -224,16 +195,16 @@ def test_reroll_with_same_card_frame():
 def test_reroll_seen_against_reference_when_before_already_changed():
     t, shot = make_tracker()
     rerolled = thumb(screen([1, 7, 3]))
-    assert t.classify(rerolled, rerolled, None) == (REROLL, 1)          # 'voor' was al veranderd
+    assert t.classify(rerolled, rerolled, None) == (REROLL, 1)          # 'before' had already changed
 
 
 def test_ratings_and_rerolled_marker():
     adv = Advisor(Config(dry_run=True), [], "?")
-    a = adv.advise(make_state(), b"jpeg", [], rerolled=[2])             # C staat rechts (x=0.8)
+    a = adv.advise(make_state(), b"jpeg", [], rerolled=[2])             # C is on the right (x=0.8)
     assert {p.name: p.rating for p in a.augments} == {
         "Testaugment A": "good", "Testaugment B": "ok", "Testaugment C": "bad"}
     assert [p.name for p in a.augments if p.rerolled] == ["Testaugment C"]
-    assert "positie 3e van links" in adv._user_content(make_state(), b"j", [], [2])[1]["text"]
+    assert "the 3rd card from the left" in adv._user_content(make_state(), b"j", [], [2])[1]["text"]
 
 
 def test_random_augment_replaced_by_chat_result():
@@ -255,10 +226,34 @@ def test_random_augment_replaced_by_chat_result():
 def test_quest_effect_goes_with_owned_augment():
     t = AugmentTracker()
     shot = Shot(screen([1, 2, 3]), left=0, top=0)
-    quest = "Quest: koop Rabadon's Deathcap en Zhonya's Hourglass, krijg Wooglet's Witchcap"
+    quest = "Quest: own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's Witchcap"
     t.open_round(3, [Card("Quest: Wooglet's Witchcap", 0.3, effect=quest), Card("B", 0.5)],
                  shot, top=0.15, bottom=0.85)
     t.record_pick(0)
     assert t.owned_for_advice() == [f"Quest: Wooglet's Witchcap ({quest})"]
     text = Advisor(Config(dry_run=True), [], "?")._user_content(make_state(), None, t.owned_for_advice())[0]["text"]
     assert "Zhonya's Hourglass" in text
+
+
+def test_inventory_slots_and_sell_advice():
+    data = mock_live_client.snapshot()
+    me = data["allPlayers"][0]
+    me["items"] = [mock_live_client.item(n, 3000 + i, i) for i, n in enumerate(
+        ["Doran's Blade", "Kraken Slayer", "Berserker's Greaves", "Infinity Edge",
+         "Lord Dominik's Regards", "Bloodthirster"])]
+    me["items"].append(mock_live_client.item("Poro-Snax", 2052, 6))   # trinket slot: not counted
+    state = game_state.parse(data)
+    assert state.me.slots_used == 6
+    assert "items (6/6 slots - INVENTORY FULL)" in state.summary()
+    adv = Advisor(Config(dry_run=True), [], "?")
+    a = adv.advise(state, None, [])
+    assert a.items[1].sell == "Doran's Blade" and not a.items[0].sell
+    assert "LATE GAME" in adv._user_content(state, None, ["A", "B", "C", "D"])[0]["text"]
+    assert make_state().me.slots_used == 0
+
+
+def test_items_request_has_no_augments():
+    adv = Advisor(Config(dry_run=True), [], "?")
+    a = adv.advise(make_state(), None, ["Augment X"])
+    assert not a.augments and len(a.items) == 3
+    assert "Request: ITEMS" in adv._user_content(make_state(), None, [])[0]["text"]

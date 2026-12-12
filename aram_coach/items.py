@@ -1,4 +1,4 @@
-"""Actuele itemlijst voor de Howling Abyss uit Riot's Data Dragon (per patch gecachet)."""
+"""Current item list for the Howling Abyss from Riot's Data Dragon (cached per patch)."""
 from __future__ import annotations
 
 import json
@@ -21,8 +21,8 @@ def _clean(text: str) -> str:
 
 
 def filter_items(item_json: dict) -> list[str]:
-    """Alle afgewerkte, koopbare items op ARAM (ook goedkope en start-items) als
-    'Naam (prijs): korte omschrijving'. Componenten en consumables vallen weg."""
+    """All finished, buyable items on ARAM (including cheap and starter items) as
+    'Name (price): short description'. Components and consumables are left out."""
     out: dict[str, str] = {}
     for item in item_json.get("data", {}).values():
         gold = item.get("gold") or {}
@@ -46,7 +46,7 @@ def filter_items(item_json: dict) -> list[str]:
 
 
 def load_aram_items() -> tuple[str, list[str]]:
-    """(patchversie, itemregels). Valt terug op de cache als het internet faalt."""
+    """(patch version, item lines). Falls back to the cache if the internet fails."""
     CACHE_DIR.mkdir(exist_ok=True)
     try:
         version = _get_json(f"{DDRAGON}/api/versions.json")[0]
@@ -55,7 +55,7 @@ def load_aram_items() -> tuple[str, list[str]]:
         if not cached:
             return "?", []
         return cached[-1].stem.removeprefix("items-v2-"), json.loads(cached[-1].read_text("utf-8"))
-    cache_file = CACHE_DIR / f"items-v2-{version}.json"  # v2: ook goedkope en start-items
+    cache_file = CACHE_DIR / f"items-v2-{version}.json"  # v2: includes cheap and starter items
     if cache_file.exists():
         return version, json.loads(cache_file.read_text("utf-8"))
     try:

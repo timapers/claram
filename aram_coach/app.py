@@ -1,4 +1,8 @@
-"""Hoofdprogramma: leest de game, vraagt advies, toont het in de overlay."""
+"""Main program: reads the game, asks for advice when you press a hotkey, shows it in the overlay.
+
+The coach never asks Claude on its own: F7 rates the augment cards on screen, F8 gives the next
+items. Everything else (reading the game, following your augment clicks) runs locally.
+"""
 from __future__ import annotations
 
 import json
@@ -9,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import capture, game_state, triggers
+from . import capture, game_state
 from .advisor import Advice, Advisor, AdviceError
 from .augment_tracker import HIDDEN, PICKED, REROLL, AugmentTracker, Card
 from .champions import Champions
@@ -21,6 +25,7 @@ from .overlay import Overlay, make_dpi_aware
 
 LOG_DIR = ROOT / "logs"
 GAME_GONE_AFTER_S = 5.0
+AUGMENTS, ITEMS = "augments", "items"
 log = logging.getLogger("aram_coach")
 
 
@@ -29,39 +34,38 @@ class App:
         self.cfg = cfg
         self.ui: queue.Queue = queue.Queue()
         self.live = LiveClient(cfg.live_client_url)
-        self.triggers = triggers.TriggerState(cfg.augment_levels)
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.call_lock = threading.Lock()
         self.state: game_state.GameState | None = None
         self.in_game = False
         self.last_seen = 0.0
         self.last_game_time = 0.0
+        self.was_dead = False
 
-        # Klikken volgen om te weten welke augment je echt koos.
+        # Follow clicks to know which augment you really picked (local, no Claude).
         self.tracker = AugmentTracker()
         self.track_lock = threading.RLock()
-        self.armed = False                 # screenshot genomen, advies nog onderweg
-        self.click_before = None           # beeld op het moment dat je de muisknop indrukte
-        self.pending_click = None          # klik tijdens het wachten op advies: (x, y, beeld)
+        self.armed = False                 # screenshot taken, advice still on its way
+        self.click_before = None           # image at the moment you pressed the mouse button
+        self.pending_click = None          # click while waiting for advice: (x, y, image)
         self.resolving = False
         self.last_reopen_check = 0.0
-        self.respawned_at = -1e9
-        self.pending_chat: tuple[bytes, str] | None = None  # chat na een willekeurige augment
+        self.pending_chat: tuple[bytes, str] | None = None  # chat after a random augment
 
-        # Itemadvies hergebruiken zolang jouw items en die van de vijanden niet veranderen.
+        # Reuse item advice as long as your items, augments and the enemies' items don't change.
         self.last_item_key: tuple | None = None
         self.last_item_advice: Advice | None = None
 
         patch, items = load_aram_items()
-        log.info("Data Dragon patch %s, %d ARAM-items", patch, len(items))
+        log.info("Data Dragon patch %s, %d ARAM items", patch, len(items))
         self.champions = Champions(patch)
         self.advisor = Advisor(cfg, items, patch, self.champions)
 
         make_dpi_aware()
         self.overlay = Overlay(cfg)
-        self.overlay.set_status("wacht op game")
+        self.overlay.set_status("waiting for game")
 
-    # -- UI-thread -------------------------------------------------------
+    # -- UI thread ---------------------------------------------------------
     def post(self, fn, *args) -> None:
         self.ui.put((fn, args))
 
@@ -76,26 +80,26 @@ class App:
 
     def run(self) -> None:
         keys_ok = start_hotkeys({
-            self.cfg.hotkey_analyze: lambda: self.request_advice(manual=True),
+            self.cfg.hotkey_augments: lambda: self.request(AUGMENTS),
+            self.cfg.hotkey_items: lambda: self.request(ITEMS),
             self.cfg.hotkey_toggle: lambda: self.post(self.overlay.toggle),
         })
         if keys_ok:
-            log.info("Sneltoetsen: %s = analyseer nu, %s = toon/verberg",
-                     self.cfg.hotkey_analyze, self.cfg.hotkey_toggle)
-        if start_mouse_watch(self._mouse_down, self._mouse_up,
-                             active=self._tracking_active):
-            log.info("Augmentkeuzes worden gevolgd via je klikken")
+            log.info("Hotkeys: %s = rate augments, %s = items, %s = show/hide",
+                     self.cfg.hotkey_augments, self.cfg.hotkey_items, self.cfg.hotkey_toggle)
+        if start_mouse_watch(self._mouse_down, self._mouse_up, active=self._tracking_active):
+            log.info("Augment picks are followed through your clicks")
         threading.Thread(target=self._poll_loop, daemon=True, name="poll").start()
         self.overlay.root.after(100, self._drain_ui)
         self.overlay.root.mainloop()
 
-    # -- game uitlezen -----------------------------------------------------
+    # -- reading the game ----------------------------------------------------
     def _poll_loop(self) -> None:
         while True:
             try:
                 self._tick()
             except Exception:
-                log.exception("Fout tijdens het uitlezen van de game")
+                log.exception("Error while reading the game")
             time.sleep(self.cfg.poll_interval_s)
 
     def _tick(self) -> None:
@@ -114,23 +118,14 @@ class App:
 
         with self.track_lock:
             if self.tracker.expire(now):
-                log.info("Augmentkeuze gemist (geen klik herkend), genoteerd als onbekend")
-        for event in self.triggers.update(state, now):
-            if event == triggers.AUGMENT:
-                self.request_advice(auto_augment=True)
-            elif event == triggers.ITEMS:
-                if self.last_item_advice and self._item_key(state) == self.last_item_key:
-                    log.info("Items onveranderd sinds vorig advies: geen nieuwe vraag")
-                    self.post(self.overlay.show_advice, self.last_item_advice)
-                else:
-                    self.request_advice(with_screenshot=False)
-            elif event == triggers.RESPAWNED:
-                self.respawned_at = now
-                self.post(self.overlay.root.after, int(self.cfg.collapse_after_respawn_s * 1000),
-                          self._collapse_if_alive)
+                log.info("Augment pick missed (no click recognized), noted as unknown")
+        if self.was_dead and not state.me.is_dead:
+            self.post(self.overlay.root.after, int(self.cfg.collapse_after_respawn_s * 1000),
+                      self._collapse_if_alive)
+        self.was_dead = state.me.is_dead
 
     def _item_key(self, state: game_state.GameState) -> tuple:
-        """Itemadvies hangt af van jouw items, je augments en de items van de vijanden."""
+        """Item advice depends on your items, your augments and the enemies' items."""
         return (tuple(state.me.items), tuple(self.tracker.owned),
                 tuple(tuple(sorted(p.items)) for p in state.enemies))
 
@@ -142,55 +137,59 @@ class App:
 
     def _start_game(self, data: dict, state: game_state.GameState) -> None:
         self.in_game = True
-        self.triggers.reset()
+        self.was_dead = False
         self.advisor.reset()
         self.last_item_key, self.last_item_advice = None, None
         with self.track_lock:
             self.tracker.reset()
             self.armed = False
             self.pending_click = None
-        log.info("Game gestart: %s als %s", state.game_mode, state.me.champion)
+            self.pending_chat = None
+        log.info("Game started: %s as %s", state.game_mode, state.me.champion)
         self.post(self.overlay.clear)
         self.post(self.overlay.set_title, state.me.champion)
-        self.post(self.overlay.set_status, "klaar", "ok")
+        self.post(self.overlay.set_status, f"{self.cfg.hotkey_augments} augments · "
+                                           f"{self.cfg.hotkey_items} items", "ok")
         champs = [state.me.champion, *[p.champion for p in state.allies + state.enemies]]
         threading.Thread(target=self.champions.prefetch, args=(champs,), daemon=True).start()
-        # Ruwe data bewaren: handig om te zien of Riot ooit augments in de API zet.
+        # Keep the raw data: handy to see whether Riot ever puts augments in the API.
         LOG_DIR.mkdir(exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         (LOG_DIR / f"game-{stamp}.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
         fields = game_state.find_augment_fields(data)
         if fields:
-            log.info("Augment-velden in de API gevonden: %s", fields[:10])
+            log.info("Augment fields found in the API: %s", fields[:10])
 
     def _end_game(self) -> None:
         self.in_game = False
         self.state = None
-        log.info("Game voorbij")
+        log.info("Game over")
         self.post(self.overlay.clear)
         self.post(self.overlay.set_title, None)
-        self.post(self.overlay.set_status, "wacht op game")
+        self.post(self.overlay.set_status, "waiting for game")
 
-    # -- advies ------------------------------------------------------------
-    def request_advice(self, auto_augment: bool = False, manual: bool = False,
-                       with_screenshot: bool = True, wait_s: float = 0.0) -> None:
+    # -- advice (only on a hotkey) --------------------------------------------
+    def request(self, kind: str) -> None:
         state = self.state
         if state is None:
-            self.post(self.overlay.set_status, "geen game gevonden", "error")
+            self.post(self.overlay.set_status, "no game found", "error")
             return
-        got = self.call_lock.acquire(timeout=wait_s) if wait_s else self.call_lock.acquire(blocking=False)
-        if not got:
-            return  # er loopt al een vraag
-        self.post(self.overlay.set_status, "denkt na…", "busy")
-        self.worker.submit(self._advise, state, auto_augment, manual, with_screenshot)
+        if kind == ITEMS and self.last_item_advice and self._item_key(state) == self.last_item_key:
+            log.info("Items unchanged since the last advice: showing it again")
+            self.post(self.overlay.show_advice, self.last_item_advice)
+            self.post(self.overlay.set_status, "unchanged", "ok")
+            return
+        if not self.call_lock.acquire(blocking=False):
+            return  # a request is already running
+        self.post(self.overlay.set_status, "thinking…", "busy")
+        self.worker.submit(self._advise, state, kind)
 
-    def _advise(self, state, auto_augment: bool, manual: bool, with_screenshot: bool) -> None:
+    def _advise(self, state, kind: str) -> None:
         started = time.monotonic()
         shot = None
         try:
-            if with_screenshot:
-                if auto_augment:
-                    time.sleep(self.cfg.screenshot_delay_s)
+            jpeg = None
+            if kind == AUGMENTS:
                 shot = capture.grab_center(self.cfg.monitor)
                 with self.track_lock:
                     self.armed, self.pending_click = True, None
@@ -198,83 +197,81 @@ class App:
                 if self.cfg.save_screenshots:
                     LOG_DIR.mkdir(exist_ok=True)
                     (LOG_DIR / f"shot-{time.strftime('%H%M%S')}.jpg").write_bytes(jpeg)
-            else:
-                jpeg = None
-            # Verse state net voor de vraag (items/goud kunnen veranderd zijn).
             with self.track_lock:
                 r = self.tracker.round
                 rerolled = sorted(r.rerolled) if r is not None and jpeg else []
                 chat, self.pending_chat = self.pending_chat, None
-            advice: Advice = self.advisor.advise(self.state or state, jpeg, self.tracker.owned_for_advice(),
-                                                 rerolled, chat)
+            # Fresh state right before the request (items/gold may have changed).
+            advice: Advice = self.advisor.advise(self.state or state, jpeg,
+                                                 self.tracker.owned_for_advice(), rerolled, chat)
         except AdviceError as e:
-            log.warning("Advies mislukt: %s", e)
-            self._advice_failed(auto_augment, str(e))
+            log.warning("Advice failed: %s", e)
+            self._advice_failed(str(e))
             return
         except Exception:
-            log.exception("Onverwachte fout bij advies")
-            self._advice_failed(auto_augment, "fout, zie log")
+            log.exception("Unexpected error while asking for advice")
+            self._advice_failed("error, see log")
             return
         finally:
             self.call_lock.release()
 
         took = time.monotonic() - started
         u = self.advisor.last_usage
-        log.info("Advies in %.1fs: kaarten=%s augments=%s items=%s | tokens in=%s cache=%s uit=%s",
-                 took, advice.cards_visible,
-                 [(p.name, round(p.x, 2), p.rating) + (("willekeurig",) if p.random_augment else ())
+        log.info("Advice (%s) in %.1fs: cards=%s augments=%s items=%s | tokens in=%s cache=%s out=%s",
+                 kind, took, advice.cards_visible,
+                 [(p.name, round(p.x, 2), p.rating) + (("random",) if p.random_augment else ())
                   for p in advice.augments],
-                 [p.name for p in advice.items], u.get("input_tokens"),
-                 u.get("cache_read_input_tokens"), u.get("output_tokens"))
+                 [(p.name, "sell " + p.sell) if p.sell else p.name for p in advice.items],
+                 u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("output_tokens"))
         gained = self._apply_gained(chat[1], advice.gained_augment.strip()) if chat else ""
-        if advice.items:
+        prefix = f"✓ {gained} · " if gained else ""
+
+        if kind == ITEMS:
             self.last_item_key = self._item_key(self.state or state)
-            self.last_item_advice = advice.model_copy(
-                update={"augments": [], "cards_visible": False})
-        names = [p.name for p in advice.augments]
-        # Een heranalyse van hetzelfde scherm (reroll, F7, of het verborgen scherm dat je
-        # terug opende) telt niet als nieuw keuzescherm.
-        same_screen = self.tracker.is_open() or (self.tracker.is_hidden() and self.tracker.same_cards(names))
-        if auto_augment or (manual and advice.cards_visible and not same_screen):
-            self.triggers.on_augment_result(state.me.level, advice.cards_visible, time.monotonic())
-        if shot is not None and advice.cards_visible and advice.augments:
-            outcome = self._open_round(state.me.level, advice, shot, same_screen)
-            if outcome in (PICKED, HIDDEN):
-                threading.Thread(target=self._after_choice, daemon=True).start()
-                return
-            if outcome == REROLL:
-                self.request_advice(manual=True, wait_s=5)
-                return
-        else:
+            self.last_item_advice = advice
+            self.post(self.overlay.show_advice, advice)
+            self.post(self.overlay.set_status, f"{prefix}{took:.0f}s", "ok")
+            return
+
+        if not advice.cards_visible or not advice.augments:
             with self.track_lock:
                 self.armed = False
-        if auto_augment and not advice.cards_visible:
-            # Nog geen kaarten in beeld: stil opnieuw proberen, het oude advies laten staan.
-            self.post(self.overlay.set_status, "klaar", "ok")
+            self.post(self.overlay.set_status, f"{prefix}no augment cards on screen", "error")
             return
+        names = [p.name for p in advice.augments]
+        # Rating the same screen again (after a reroll, or the hidden screen you reopened)
+        # is not a new choice screen.
+        same_screen = self.tracker.is_open() or (self.tracker.is_hidden() and self.tracker.same_cards(names))
+        outcome = self._open_round(state.me.level, advice, shot, same_screen)
+        if outcome in (PICKED, HIDDEN):
+            if outcome == PICKED:
+                threading.Thread(target=self._after_pick, daemon=True).start()
+            return  # you already chose while Claude was thinking
         self.post(self.overlay.show_advice, advice)
-        self.post(self.overlay.set_status, f"✓ {gained} · {took:.0f}s" if gained else f"{took:.0f}s", "ok")
+        if outcome == REROLL:
+            self.post(self.overlay.set_status,
+                      f"card rerolled · {self.cfg.hotkey_augments} to rate again", "busy")
+        else:
+            self.post(self.overlay.set_status, f"{prefix}{took:.0f}s", "ok")
 
-    def _advice_failed(self, auto_augment: bool, message: str) -> None:
+    def _advice_failed(self, message: str) -> None:
         with self.track_lock:
             self.armed = False
-        if auto_augment:
-            self.triggers.on_call_failed(time.monotonic())
         self.post(self.overlay.set_status, message, "error")
 
-    # -- augmentkeuze volgen -------------------------------------------------
+    # -- following your augment pick -----------------------------------------
     def _open_round(self, level: int, advice: Advice, shot: capture.Shot,
                     same_screen: bool) -> str | None:
-        """Start het volgen van dit keuzescherm. Kijkt ook of je al koos/rerolde/verborg
-        terwijl Claude nadacht."""
+        """Start following this choice screen. Also checks whether you already picked,
+        rerolled or hid it while Claude was thinking."""
         cards = [Card(p.name, p.x, p.random_augment, p.effect) for p in advice.augments]
         with self.track_lock:
             self.armed = False
             r = self.tracker.round
             if r is not None and not same_screen:
-                # Vorig scherm (open of verborgen) zonder herkende keuze: als onbekend noteren.
+                # Previous screen (open or hidden) without a recognized pick: note it as unknown.
                 self.tracker.record_unknown_pick()
-                log.info("Vorige augmentkeuze niet herkend, genoteerd als onbekend")
+                log.info("Previous augment pick not recognized, noted as unknown")
             rerolled = set(r.rerolled) if r is not None and same_screen else set()
             if r is not None and same_screen:
                 level = r.level
@@ -288,15 +285,14 @@ class App:
                 return None
             idx = self.tracker.card_at(click[0], click[1]) if click else None
             result, card = self.tracker.classify(None, now, idx)
-            log.info("Controle na het denken: verandering per kaart %s -> %s",
-                     self.tracker.last_changes, result or "scherm ongewijzigd")
+            log.info("Check after thinking: change per card %s -> %s",
+                     self.tracker.last_changes, result or "screen unchanged")
             if result == PICKED:
                 self._announce_pick(self.tracker.record_pick(card))
             elif result == HIDDEN:
                 self._announce_hidden()
             elif result == REROLL:
                 self.tracker.round.rerolled.add(card)
-                log.info("Reroll tijdens het denken: opnieuw analyseren")
         return result
 
     def _tracking_active(self) -> bool:
@@ -306,7 +302,7 @@ class App:
         self.click_before = None
         hidden = self.tracker.is_hidden()
         if hidden and (self.resolving or time.monotonic() - self.last_reopen_check < 1.0):
-            return  # niet bij elke klik een beeld nemen terwijl de keuze verborgen is
+            return  # don't grab an image on every click while the choice is hidden
         if self.armed or self.tracker.is_open() or hidden:
             try:
                 self.click_before = capture.grab_center(self.cfg.monitor).thumb()
@@ -326,10 +322,10 @@ class App:
                     return
                 self.last_reopen_check = time.monotonic()
                 if self.tracker.looks_open_again(before):
-                    # De kaarten stonden al terug open toen je klikte (heropenen niet gezien):
-                    # deze klik is dus een keuze, reroll of opnieuw verbergen.
+                    # The cards were already open again when you clicked (reopening not seen):
+                    # this click is a pick, a reroll or hiding it again.
                     self.tracker.reopen()
-                    log.info("Klik op terug geopende augmentkeuze %s", self.tracker.last_changes)
+                    log.info("Click on reopened augment choice %s", self.tracker.last_changes)
                     self.resolving = True
                     target, args = self._resolve_click, (self.tracker.card_at(x, y), before)
                 else:
@@ -345,35 +341,35 @@ class App:
     def _resolve_click(self, idx: int | None, before) -> None:
         try:
             result, card = None, None
-            for delay in (0.8, 0.9, 1.2):  # animaties (bv. kaart die omdraait): tot 3x kijken
+            for delay in (0.8, 0.9, 1.2):  # animations (e.g. a card flipping): look up to 3 times
                 time.sleep(delay)
                 after = capture.grab_center(self.cfg.monitor).thumb()
                 with self.track_lock:
                     if not self.tracker.is_open():
                         return
                     result, card = self.tracker.classify(before, after, idx)
-                    log.info("Klik %s: verandering per kaart %s -> %s",
-                             f"op kaart {idx + 1}" if idx is not None else "naast de kaarten",
-                             self.tracker.last_changes, result or "niets")
+                    log.info("Click %s: change per card %s -> %s",
+                             f"on card {idx + 1}" if idx is not None else "next to the cards",
+                             self.tracker.last_changes, result or "nothing")
                 if result:
                     break
             if result == PICKED:
                 with self.track_lock:
                     name = self.tracker.record_pick(card)
                 self._announce_pick(name)
-                self._after_choice()
+                self._after_pick()
             elif result == HIDDEN:
                 with self.track_lock:
                     self._announce_hidden()
-                self._after_choice()
             elif result == REROLL:
                 with self.track_lock:
                     if self.tracker.round is not None:
                         self.tracker.round.rerolled.add(card)
-                log.info("Reroll van kaart %d: opnieuw analyseren", card + 1)
-                self.request_advice(manual=True, wait_s=10)
+                log.info("Card %d rerolled", card + 1)
+                self.post(self.overlay.set_status,
+                          f"card {card + 1} rerolled · {self.cfg.hotkey_augments} to rate again", "busy")
         except Exception:
-            log.exception("Fout bij het herkennen van je klik")
+            log.exception("Error while recognizing your click")
         finally:
             self.resolving = False
 
@@ -388,70 +384,56 @@ class App:
                     if self.tracker.looks_open_again(now):
                         self.tracker.reopen()
                         advice = self.tracker.round.advice
-                        log.info("Uitgestelde augmentkeuze terug geopend %s", self.tracker.last_changes)
+                        log.info("Deferred augment choice reopened %s", self.tracker.last_changes)
                         if advice is not None:
                             self.post(self.overlay.show_advice, advice)
-                        self.post(self.overlay.set_status, "keuze terug open", "ok")
+                        self.post(self.overlay.set_status, "choice open again", "ok")
                         return
         except Exception:
-            log.exception("Fout bij het controleren van het keuzescherm")
+            log.exception("Error while checking the choice screen")
         finally:
             self.resolving = False
 
-    def _after_choice(self) -> None:
-        """Na een keuze (of uitstel): eerst een eventueel volgend keuzescherm, anders itemadvies
-        dat al rekening houdt met de augment die je net koos."""
-        st = self.state
-        if st is None:
-            return
+    def _after_pick(self) -> None:
+        """After a random augment (e.g. a roll into a random Prismatic) the game reports in the
+        chat what you got: grab the chat now and send it along with your next request."""
         with self.track_lock:
             random_pick = self.tracker.last_pick_random and bool(self.tracker.owned)
             self.tracker.last_pick_random = False
             card = self.tracker.owned[-1] if random_pick else ""
-        if random_pick:
-            # De game meldt in de chat welke augment je kreeg: die lezen we mee met de volgende vraag.
-            time.sleep(1.5)
-            try:
-                jpeg = capture.grab_chat(self.cfg.monitor)
-                if self.cfg.save_screenshots:
-                    LOG_DIR.mkdir(exist_ok=True)
-                    (LOG_DIR / f"chat-{time.strftime('%H%M%S')}.jpg").write_bytes(jpeg)
-                with self.track_lock:
-                    self.pending_chat = (jpeg, card)
-                log.info("Willekeurige augment gekozen (%s): chat wordt gelezen", card)
-                self.post(self.overlay.set_status, "chat lezen…", "busy")
-            except Exception:
-                log.exception("Chat-screenshot mislukt")
-        due = len([lv for lv in self.cfg.augment_levels if lv <= st.me.level])
-        if not self.tracker.is_hidden() and len(self.tracker.owned) < due:
-            time.sleep(1.0)
-            log.info("Nog een keuzescherm verwacht: opnieuw kijken")
-            self.request_advice(manual=True, wait_s=10)
+        if not random_pick:
             return
-        if self.last_item_advice and self._item_key(st) == self.last_item_key:
-            self.post(self.overlay.show_advice, self.last_item_advice)
-            return
-        log.info("Itemadvies vragen met je augments: %s", self.tracker.owned_text())
-        self.request_advice(with_screenshot=False, wait_s=10)
+        time.sleep(1.5)
+        try:
+            jpeg = capture.grab_chat(self.cfg.monitor)
+            if self.cfg.save_screenshots:
+                LOG_DIR.mkdir(exist_ok=True)
+                (LOG_DIR / f"chat-{time.strftime('%H%M%S')}.jpg").write_bytes(jpeg)
+            with self.track_lock:
+                self.pending_chat = (jpeg, card)
+            log.info("Random augment picked (%s): chat saved for the next request", card)
+        except Exception:
+            log.exception("Chat screenshot failed")
 
     def _apply_gained(self, card: str, gained: str) -> str:
-        """Vervang de willekeurige augment door wat de chat meldt. Geeft die naam terug."""
+        """Replace the random augment with what the chat reports. Returns that name."""
         if not gained or gained.lower() == card.lower():
-            log.info("Niet in de chat gevonden welke augment %s gaf", card)
+            log.info("Could not find in the chat which augment %s gave", card)
             return ""
         with self.track_lock:
             self.tracker.replace_last(card, f"{gained} (via {card})")
-        log.info("Via %s gekregen: %s (alle: %s)", card, gained, self.tracker.owned_text())
+        log.info("Got %s via %s (all: %s)", gained, card, self.tracker.owned_text())
         return gained
 
     def _announce_pick(self, name: str | None) -> None:
-        log.info("Augment gekozen: %s (alle: %s)", name or "onbekend", self.tracker.owned_text())
-        self.post(self.overlay.set_status, f"✓ {name}" if name else "✓ gekozen", "ok")
+        log.info("Augment picked: %s (all: %s)", name or "unknown", self.tracker.owned_text())
+        self.post(self.overlay.set_status,
+                  f"✓ {name or 'picked'} · {self.cfg.hotkey_items} for items", "ok")
 
     def _announce_hidden(self) -> None:
         self.tracker.hide()
-        log.info("Augmentkeuze uitgesteld (scherm verborgen)")
-        self.post(self.overlay.set_status, "keuze uitgesteld", "muted")
+        log.info("Augment choice deferred (screen hidden)")
+        self.post(self.overlay.set_status, "choice deferred", "muted")
         self.post(self.overlay.collapse)
 
 
@@ -464,12 +446,12 @@ def main() -> None:
                   logging.FileHandler(LOG_DIR / "aram_coach.log", encoding="utf-8")],
     )
     if sys.platform == "win32":
-        # De game krijgt voorrang op de coach (CPU-tijd).
+        # The game gets priority over the coach (CPU time).
         import ctypes
         BELOW_NORMAL_PRIORITY_CLASS = 0x4000
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),
                                                 BELOW_NORMAL_PRIORITY_CLASS)
     cfg = load_config()
     if cfg.dry_run:
-        log.info("DRY RUN: geen Claude-calls, nep-advies")
+        log.info("DRY RUN: no Claude calls, fake advice")
     App(cfg).run()

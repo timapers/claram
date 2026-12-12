@@ -1,4 +1,4 @@
-"""Screenshot van het midden van het scherm (waar de augmentkaarten staan)."""
+"""Screenshots of the middle of the screen (where the augment cards are) and of the chat."""
 from __future__ import annotations
 
 import io
@@ -6,16 +6,16 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageChops
 
-# Het midden van het scherm: kaarten + reroll-knoppen, zonder de rest van de HUD.
-CROP = (0.12, 0.10, 0.88, 0.90)  # links, boven, rechts, onder (fractie)
+# The middle of the screen: cards + reroll buttons, without the rest of the HUD.
+CROP = (0.12, 0.10, 0.88, 0.90)  # left, top, right, bottom (fraction)
 MAX_WIDTH = 1400
 THUMB_WIDTH = 192
 
 
 @dataclass
 class Shot:
-    image: Image.Image   # uitsnede op volle resolutie
-    left: int            # schermcoördinaten van de linkerbovenhoek van de uitsnede
+    image: Image.Image   # crop at full resolution
+    left: int            # screen coordinates of the top-left corner of the crop
     top: int
 
     @property
@@ -35,7 +35,7 @@ class Shot:
         return buf.getvalue()
 
     def thumb(self) -> Image.Image:
-        """Klein grijswaardenbeeld om snel te vergelijken (zonder Claude)."""
+        """Small grayscale image for quick comparisons (without Claude)."""
         h = max(1, round(self.image.height * THUMB_WIDTH / self.image.width))
         return self.image.convert("L").resize((THUMB_WIDTH, h), Image.BILINEAR)
 
@@ -47,7 +47,7 @@ def crop_center(img: Image.Image, left: int = 0, top: int = 0) -> Shot:
 
 
 def grab_center(monitor: int = 1) -> Shot:
-    """Grijpt alleen het middenstuk van het scherm (minder werk dan het hele scherm)."""
+    """Grabs only the middle of the screen (less work than the whole screen)."""
     import mss
 
     with mss.mss() as sct:
@@ -61,12 +61,12 @@ def grab_center(monitor: int = 1) -> Shot:
     return Shot(img, region["left"], region["top"])
 
 
-# Standaardplek van de chat: linksonder (ruim genomen, je kan hem verplaatst hebben).
+# Default chat position: bottom left (generous, in case you moved it a bit).
 CHAT_CROP = (0.0, 0.45, 0.42, 0.97)
 
 
 def grab_chat(monitor: int = 1) -> bytes:
-    """JPEG van het chatgebied linksonder."""
+    """JPEG of the chat area at the bottom left."""
     import mss
 
     with mss.mss() as sct:
@@ -82,7 +82,7 @@ def grab_chat(monitor: int = 1) -> bytes:
 
 def changed_fraction(before: Image.Image, after: Image.Image, x0: float, x1: float,
                      y0: float = 0.0, y1: float = 1.0) -> float:
-    """Deel van de pixels in het vak [x0..x1] x [y0..y1] (fracties) dat duidelijk veranderde."""
+    """Share of the pixels in the box [x0..x1] x [y0..y1] (fractions) that clearly changed."""
     if before.size != after.size:
         after = after.resize(before.size)
     w, h = before.size

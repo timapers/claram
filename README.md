@@ -1,129 +1,149 @@
 # ARAM Coach
 
-Een kleine overlay voor **ARAM: Mayhem**. Als je augments mag kiezen, zie je rechtsboven (onder je KDA)
-de aangeboden augments met een kleur (goed, twijfel, slecht) en een korte reden, plus het volgende
-item om te kopen. Het advies houdt rekening met je champion, je build en de vijanden.
+A small overlay for **ARAM: Mayhem**. Press a key and it rates the augment cards on your screen,
+or tells you which items to build next. The advice takes your champion, your build, your
+augments, your allies and the enemies into account.
+
+The coach **never thinks on its own**: Claude is only asked when you press **F7** or **F8**.
 
 ```
-ARAM COACH · EZREAL                                  6s
-AUGMENTS  (links → rechts)
-› Spellblade Echo ★  ability-spam plus autos              (groen)
-› Iron Hide  overleven tegen Zed-burst                    (geel)
-› Mana Shield  te klein schild, lange cooldown            (rood)
+ARAM COACH · EZREAL                                  4s
+AUGMENTS  (left → right)
+› Spellblade Echo ★  Q spam, attack weaving              (green)
+› Iron Hide  survivability vs Zed dive                  (yellow)
+› Mana Shield  small, long-cooldown shield              (red)
 ```
 
-De kaarten staan in dezelfde volgorde als op je scherm. **Groen** = goede keuze,
-**geel** = bruikbaar maar waarschijnlijk rerollen, **rood** = zeker rerollen. ★ = de beste kaart.
+The cards are listed in the same order as on your screen. **Green** = good pick,
+**yellow** = usable but probably reroll, **red** = definitely reroll. ★ = the best card.
 
-Nadat je een augment kiest, krijg je de volgende 3 items, genummerd in de volgorde waarin je
-ze bouwt, elk met waarom of wanneer:
 ```
-VOLGENDE ITEMS
-1. Trinity Force  eerst: Sheen-effect versterkt je Spellblade Echo
-2. Mortal Reminder  anti-heal tegen Soraka en Vladimir
-3. Guardian Angel  als Zed je blijft oneshotten
+NEXT ITEMS
+1. Trinity Force  first: Sheen procs with Spellblade Echo
+2. Mortal Reminder  anti-heal vs Soraka and Vladimir
+3. Guardian Angel  if Zed keeps one-shotting you
 ```
 
-Vraagt een augment om bepaalde items (bv. een quest: "bezit Rabadon's Deathcap en Zhonya's
-Hourglass, krijg Wooglet's Witchcap"), dan plant het itemadvies die items in.
+Items are numbered in build order, each with why or when. If an augment asks for certain
+items (e.g. a quest: "own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's
+Witchcap"), the item advice plans those items in.
 
-Kies je een augment die een willekeurige andere augment geeft (bv. een roll naar een
-willekeurige Prismatic), dan leest de app de chat linksonder om te zien wat je kreeg (bv.
-"Dual Wield"). Die augment telt dan mee voor het itemadvies. Laat de chat daarvoor op zijn
-standaardplek linksonder staan.
+**Late game** (inventory full, usually all augments picked): F8 then optimizes your finished
+build for this specific game. It looks at the enemies (damage types, healing, shields, CC,
+dive) and your allies (what they already cover, e.g. anti-heal), and suggests swaps:
+which item to **sell** and what to buy instead, most impactful first. If the build is
+already right, it says so.
 
-Zodra je terug leeft, krimpt de overlay tot één regel met het eerstvolgende item.
+```
+BUILD SWAPS
+1. Mercurial Scimitar  sell Doran's Blade  cleanse Malphite ult and Zed's mark
+2. Death's Dance  sell Manamune  Zed and Kai'Sa dive you
+```
 
-## Hoe het werkt
-1. Leest elke seconde Riot's officiële **Live Client Data API** (`127.0.0.1:2999`): champions,
-   items, KDA, level, goud, of je dood bent. Leest geen geheugen en stuurt geen input naar de game.
-2. Bij de start (level 3) en op level 7, 11 en 15, zodra je kan kiezen (in de fontein bij de
-   start, of als je dood bent), neemt de app een screenshot van het midden van je scherm.
-3. Claude leest de kaarten en geeft een rangschikking en het volgende item. Claude krijgt
-   daarbij de kits van alle 10 champions met **exacte scalings en cooldowns** (LoL-wiki), de
-   **ARAM-balansaanpassingen** per champion, je skillpunten, en de augments die je al hebt.
-4. **Welke augment je koos** volgt de app via je klik: hij weet waar elke kaart staat en
-   vergelijkt het scherm vlak voor en na je klik (lokaal, zonder extra vragen aan Claude):
-   - klik **op een kaart** en het scherm sluit: die augment is gekozen;
-   - klik **ernaast** (bv. verbergen) en het scherm sluit: keuze **uitgesteld**. Open je het
-     scherm later terug, dan verschijnt hetzelfde advies opnieuw;
-   - **één kaart** veranderde: dat was een **reroll**, de app analyseert automatisch opnieuw.
-   Lukt het niet, dan staat er "onbekend".
-5. Ga je dood zonder augmentkeuze, dan krijg je alleen itemadvies (zonder screenshot). Zijn
-   jouw items en die van de vijanden niet veranderd sinds het vorige advies, dan toont de app
-   dat opnieuw zonder Claude iets te vragen.
+## Hotkeys
+| Key | What |
+|---|---|
+| **F7** | Rate the augment cards on screen (screenshot + advice) |
+| **F8** | Next items, or late-game build optimization when your inventory is full |
+| **F9** | Show/hide the overlay |
 
-## Installatie (Windows)
-1. Installeer **Python 3.11 of nieuwer** van python.org (vink *Add python.exe to PATH* aan).
-2. Kopieer deze map naar je pc.
-3. Installeer **Claude Code** en log in met je **Claude Pro-account**. Open PowerShell en voer uit:
+You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey_toggle`, F1–F24).
+
+## How it works
+1. Every second it reads Riot's official **Live Client Data API** (`127.0.0.1:2999`): champions,
+   items, inventory slots, KDA, level, gold, whether you're dead. It reads no game memory and
+   sends no input to the game.
+2. **F7** takes a screenshot of the middle of your screen. Claude reads the cards and rates
+   each one. Claude gets the kits of all 10 champions with **exact scalings and cooldowns**
+   (LoL wiki), the **ARAM balance changes** per champion, your skill points and the augments
+   you already have. It also checks whether an augment gives something your kit already has
+   (e.g. "abilities can crit" on Gangplank, whose Q already crits).
+3. **Which augment you picked** is followed through your click, locally and without asking
+   Claude: the coach knows where each card is and compares the screen just before and after
+   your click:
+   - click **on a card** and the screen closes: that augment is picked;
+   - click **next to the cards** (e.g. hide) and the screen closes: choice **deferred**.
+     Reopen it later and the same advice shows again;
+   - **one card** changed: that was a **reroll**. Press F7 again to rate the new card.
+   If it can't tell, the augment is noted as "unknown".
+4. **F8** asks for items. If your items, your augments and the enemies' items haven't changed
+   since the last item advice, it shows that advice again without asking Claude.
+5. If you pick an augment that grants a random other augment (e.g. a roll into a random
+   Prismatic), the coach saves a screenshot of the chat at the bottom left. With your next F7
+   or F8, Claude reads which augment you got (e.g. "Dual Wield") and uses it from then on.
+   Keep the chat in its default bottom-left spot for this.
+6. After you respawn the overlay shrinks to one line with your next item.
+
+## Installation (Windows)
+1. Install **Python 3.11 or newer** from python.org (tick *Add python.exe to PATH*).
+2. Get this folder onto your PC: `git clone https://github.com/timapers/claram`.
+3. Install **Claude Code** and log in with your **Claude Pro account**. Open PowerShell and run:
    ```
    irm https://claude.ai/install.ps1 | iex
    claude
    ```
-   Kies bij het inloggen je Claude-abonnement. Daarna mag je Claude Code sluiten.
-   De app gebruikt het op de achtergrond (`claude -p`).
-4. Zet League op **Borderless**: Settings → Video → Window Mode → Borderless.
-   In Fullscreen kan geen enkele overlay over de game tekenen.
-5. Dubbelklik **`start.bat`**. De eerste keer installeert die alles (±1 minuut).
+   Choose your Claude subscription when logging in. You can close Claude Code afterwards.
+   The coach uses it in the background (`claude -p`).
+4. Set League to **Borderless**: Settings → Video → Window Mode → Borderless.
+   In Fullscreen no overlay can draw on top of the game.
+5. Double-click **`start.bat`**. The first time it installs everything (about 1 minute).
 
-## Sneltoetsen
-| Toets | Wat |
+Update later with `git pull`.
+
+## Settings (`config.json`)
+| Setting | Meaning |
 |---|---|
-| **F7** | Nu analyseren (screenshot + advies), als het automatisch niet lukte. |
-| **F8** | Overlay tonen/verbergen |
+| `overlay_anchor` | `top-right` (default, just below your KDA and FPS/ms) or `top-left` |
+| `overlay_x`, `overlay_y` | Distance from the screen edge and from the top. `overlay_y` is in pixels on a 1080p screen and scales with your resolution; higher = lower on your screen |
+| `overlay_width`, `font_size`, `overlay_opacity` | Size and transparency |
+| `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |
+| `effort` | `low` = fastest (default), `medium`/`high` = more thorough but slower |
+| `hotkey_augments`, `hotkey_items`, `hotkey_toggle` | F1 to F24 |
+| `save_screenshots` | Keep the screenshots in `logs/` (useful when something goes wrong) |
+| `dry_run` | Test without Claude: fake advice |
 
-## Instellingen (`config.json`)
-| Instelling | Uitleg |
-|---|---|
-| `overlay_anchor` | `rechtsboven` (standaard, net onder je KDA en FPS/ms) of `linksboven` |
-| `overlay_x`, `overlay_y` | Afstand tot de rand en de bovenkant. `overlay_y` is in pixels op een 1080p-scherm en schaalt mee met je resolutie; hoger = lager op je scherm |
-| `overlay_width`, `font_size`, `overlay_opacity` | Grootte en doorzichtigheid |
-| `claude_model` | `sonnet` (standaard, zuiniger) of `opus` |
-| `effort` | `low` = snelst (standaard), `medium`/`high` = grondiger maar trager |
-| `hotkey_analyze`, `hotkey_toggle` | F1 t/m F24 |
-| `augment_levels` | Levels met een keuzescherm |
-| `save_screenshots` | Bewaar de screenshots in `logs/` (handig bij problemen) |
-| `dry_run` | Test zonder Claude: nep-advies |
+## Usage of your subscription
+Everything goes through your **Claude subscription**; no API key is needed. According to
+Anthropic, `claude -p` counts towards your normal limits (5-hour window and weekly limit),
+shared with the Claude app. You can see your usage on claude.ai under Settings → Usage.
 
-## Verbruik
-Alles loopt via je **Claude-abonnement**; er is geen API-key nodig. Volgens Anthropic telt
-`claude -p` mee voor je gewone limieten (5-uursvenster en weeklimiet), gedeeld met de
-Claude-app. Je verbruik zie je op claude.ai onder Settings → Usage.
+- The fixed instructions, the item list and the kits of the 10 champions (about 15,000 tokens)
+  are in one system prompt that stays the same for the whole game. Claude Code caches it, so
+  each request only adds about 2,500 new tokens (game state + screenshot), plus about 500
+  tokens of answer.
+- Only your own key presses cost anything: typically 4–6 augment ratings and a few item
+  requests per game.
+- Default `sonnet` on `low` (about 3.5 s per answer). More thorough? Set `"effort": "medium"`
+  (about 5.5 s).
+- When your limit is reached, the overlay shows "subscription usage limit reached".
+- An `ANTHROPIC_API_KEY` on your PC is deliberately ignored, so API credit is never used.
 
-- De vaste instructies, de itemlijst en de kits van de 10 champions (±15.000 tokens) staan in
-  één systeemprompt die de hele game gelijk blijft. Claude Code cachet die, dus per vraag
-  komt er maar ±2.500 tokens nieuw bij (gamestate + screenshot), plus ±600 tokens antwoord.
-- Ongeveer 6–12 vragen per game: 4 augmentschermen, rerolls, en itemadvies als er iets veranderde.
-- Standaard `sonnet` op `low` (ongeveer 3,5 s per advies). Grondiger? Zet `"effort": "medium"` (ongeveer 5,5 s).
-- Is je limiet bereikt, dan toont de overlay "limiet van je abonnement bereikt".
-- Een `ANTHROPIC_API_KEY` op je pc wordt bewust genegeerd, zodat er nooit API-tegoed verbruikt wordt.
+## Testing without a game
+- Real Claude test with a screenshot of an augment screen (F12 in game):
+  `.venv\Scripts\python tools\test_advice.py C:\path\to\screenshot.png`
+  - Without a screenshot it asks for items instead.
+  - Run it **while a game is running** to use your real game state.
+  - Or pass a saved game state: `--state logs\game-....json` (the coach saves one at every game start).
+  - Without a game and without `--state` it uses a **fake** game. Then you only test whether
+    Claude reads the cards; the advice won't match your screenshot.
+- The whole coach with a fake game: start `tools\mock_live_client.py` and set in `config.json`
+  `"live_client_url": "http://127.0.0.1:2999"` and `"dry_run": true`.
+- Unit tests: `.venv\Scripts\python -m pip install pytest`, then `.venv\Scripts\python -m pytest tests`
 
-## Testen zonder game
-- Echte Claude-test met een screenshot van een augmentscherm (F12 in de game):
-  `.venv\Scripts\python tools\test_advice.py C:\pad\naar\screenshot.png`
-  - Draai je dit **terwijl de game loopt**, dan gebruikt het je echte gamestate.
-  - Of geef een bewaarde gamestate mee: `--state logs\game-....json` (de app bewaart er een bij elke gamestart).
-  - Zonder game en zonder `--state` gebruikt het een **nagemaakte** game. Dan test je alleen
-    of Claude de kaarten leest; het advies past dan niet bij je screenshot.
-- Hele app met een nep-game: start `tools\mock_live_client.py` en zet in `config.json`
-  `"live_client_url": "http://127.0.0.1:2999"` en `"dry_run": true`.
-- Unit tests: `.venv\Scripts\python -m pip install pytest` en dan `.venv\Scripts\python -m pytest tests`
+## Rules and risk
+- The overlay gives a rating; you choose and buy yourself. Riot forbids apps that make
+  decisions for you, and showing augment win rates. Neither is in here.
+- The same approach as Porofessor or Blitz: Riot's official local game API plus screenshots.
+  For personal use the risk is low, but nobody can guarantee it. Don't distribute this tool
+  without registering it with Riot first.
 
-## Regels en risico
-- De overlay geeft een rangschikking; jij kiest en koopt zelf. Riot verbiedt apps die
-  beslissingen voor je nemen, en ook het tonen van augment-winrates. Die zitten er dus niet in.
-- Dezelfde aanpak als Porofessor of Blitz: Riot's officiële lokale game-API plus screenshots. Voor
-  persoonlijk gebruik is het risico laag, maar een garantie geeft niemand. Verspreid deze
-  tool niet zonder hem eerst bij Riot te registreren.
-
-## Bekende beperkingen
-- De klikherkenning gebruikt drempels die nog niet in een echte game zijn afgesteld. Elke klik
-  wordt gelogd in `logs/aram_coach.log` als `Klik op kaart 2: verandering per kaart [...] -> picked`.
-  Stuur die regels door als het misloopt, dan stel ik de drempels bij.
-- Kies je een augment pas na je respawn in de fontein, of geeft een Headliner een extra
-  scherm (Superfans, Pentakill, K/DA…), druk dan op **F7**.
-- Kits en scalings komen van de LoL-wiki en worden per patch gecachet in `cache/`. Is de wiki
-  even onbereikbaar, dan valt de app terug op Riot's data zonder getallen.
-- Bij elke nieuwe game bewaart de app de ruwe API-data in `logs/`. Als Riot ooit augments
-  in de API zet, zie je dat daar en in `logs/aram_coach.log`.
+## Known limitations
+- The click recognition uses thresholds that haven't been tuned in real games yet. Every
+  click is logged in `logs/aram_coach.log` as `Click on card 2: change per card [...] -> picked`.
+  Share those lines if it goes wrong, so the thresholds can be adjusted.
+- If a pick isn't recognized it's noted as "unknown". Press F7 while the cards are open to
+  pick the screen up again.
+- Kits and scalings come from the LoL wiki and are cached per patch in `cache/`. If the wiki is
+  unreachable, the coach falls back to Riot's data without numbers.
+- At every new game the coach saves the raw API data in `logs/`. If Riot ever puts augments
+  in the API, you'll see it there and in `logs/aram_coach.log`.

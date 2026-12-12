@@ -1,10 +1,10 @@
-"""Nagemaakte Live Client API om zonder League te testen.
+"""Fake Live Client API to test without League.
 
-Gebruik:  python tools/mock_live_client.py
-en zet in config.json:  "live_client_url": "http://127.0.0.1:2999", "dry_run": true
+Usage:  python tools/mock_live_client.py
+and set in config.json:  "live_client_url": "http://127.0.0.1:2999", "dry_run": true
 
-Scenario (versneld): start op level 3, sterft op 20s (level 7), respawnt op 32s,
-sterft opnieuw op 50s zonder level-drempel (alleen itemadvies).
+Scenario (sped up): starts at level 3, dies at 20s (level 7), respawns at 32s,
+dies again at 50s (level 8).
 """
 from __future__ import annotations
 
@@ -35,10 +35,10 @@ def snapshot() -> dict:
     level = 3 if t < 15 else 7 if t < 45 else 8
     dead = 20 <= t < 32 or 50 <= t < 60
     me_items = [] if t < 15 else ["Kraken Slayer", "Berserker's Greaves"]
-    me = player("Ezreal", "ORDER", "Speler", level, (2, 1 if t < 50 else 2, 3), me_items, dead)
+    me = player("Ezreal", "ORDER", "Player", level, (2, 1 if t < 50 else 2, 3), me_items, dead)
     return {
         "activePlayer": {
-            "riotId": "Speler#EUW", "summonerName": "Speler", "level": level, "currentGold": 1450.0,
+            "riotId": "Player#EUW", "summonerName": "Player", "level": level, "currentGold": 1450.0,
             "abilities": {"Q": {"abilityLevel": min(5, (level + 1) // 2)}, "W": {"abilityLevel": 1},
                           "E": {"abilityLevel": max(1, level // 3)}, "R": {"abilityLevel": 1 if level >= 6 else 0}},
             "championStats": {"attackDamage": 132, "abilityPower": 20, "armor": 58, "magicResist": 42,
@@ -79,5 +79,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("Mock Live Client API op http://127.0.0.1:2999 (Ctrl+C om te stoppen)")
+    print("Mock Live Client API on http://127.0.0.1:2999 (Ctrl+C to stop)")
     HTTPServer(("127.0.0.1", 2999), Handler).serve_forever()

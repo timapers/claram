@@ -1,4 +1,4 @@
-"""Leest Riot's officiële Live Client Data API (lokaal, poort 2999)."""
+"""Reads Riot's official Live Client Data API (local, port 2999)."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ import ssl
 import urllib.error
 import urllib.request
 
-# De game gebruikt een self-signed certificaat op localhost.
+# The game uses a self-signed certificate on localhost.
 _SSL = ssl.create_default_context()
 _SSL.check_hostname = False
 _SSL.verify_mode = ssl.CERT_NONE
@@ -18,7 +18,7 @@ class LiveClient:
         self.timeout = timeout
 
     def all_game_data(self) -> dict | None:
-        """Volledige gamestate, of None als er geen (geladen) game is."""
+        """Full game state, or None if there is no (loaded) game."""
         url = f"{self.base_url}/liveclientdata/allgamedata"
         try:
             ctx = _SSL if url.startswith("https") else None
@@ -26,7 +26,7 @@ class LiveClient:
                 data = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
-        # Tijdens het laadscherm antwoordt de API met een foutobject.
+        # During the loading screen the API answers with an error object.
         if not isinstance(data, dict) or "allPlayers" not in data:
             return None
         return data

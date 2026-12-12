@@ -1,9 +1,9 @@
-"""Champion-kits voor het advies, per patch gecachet.
+"""Champion kits for the advice, cached per patch.
 
-- Data Dragon (Riot): namen, rollen, resource en de abilitylijst.
-- LoL-wiki: per ability de beschrijving met exacte scalings en cooldowns, plus de
-  ARAM-balansaanpassingen. Faalt de wiki, dan valt het terug op de Data Dragon-tekst
-  (mechanics en schadetypes, zonder getallen).
+- Data Dragon (Riot): names, roles, resource and the ability list.
+- LoL wiki: per ability the description with exact scalings and cooldowns, plus the ARAM
+  balance changes. If the wiki fails, it falls back to the Data Dragon text (mechanics and
+  damage types, without numbers).
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def format_kit(champ: dict, wiki_texts: dict[str, str | None] | None = None,
     wiki_texts = wiki_texts or {}
     head = f"{champ['name']} ({', '.join(champ.get('tags', []))}), resource: {champ.get('partype', '?')}"
     if aram_mods:
-        head += f". ARAM-balans: {aram_mods}"
+        head += f". ARAM balance: {aram_mods}"
     lines = [head]
     passive = champ.get("passive") or {}
     p_text = wiki_texts.get("P") or clean_tooltip(passive.get("description", ""))
@@ -53,7 +53,7 @@ def format_kit(champ: dict, wiki_texts: dict[str, str | None] | None = None,
 
 
 class Champions:
-    """Zoekt kits op naam zoals de Live Client API ze geeft ("Kai'Sa", "Nunu & Willump")."""
+    """Looks up kits by name as the Live Client API gives them ("Kai'Sa", "Nunu & Willump")."""
 
     def __init__(self, version: str):
         self.version = version
@@ -124,6 +124,6 @@ class Champions:
         return format_kit(champ, texts, mods)
 
     def prefetch(self, names: list[str]) -> None:
-        """Alle kits parallel ophalen (bij de start van een game)."""
+        """Fetch all kits in parallel (at the start of a game)."""
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(self.kit, names))
