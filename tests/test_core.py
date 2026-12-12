@@ -88,8 +88,14 @@ def test_filter_items():
         "5": {"name": "Health Potion", "gold": {"total": 50, "purchasable": True}, "maps": {"12": True}, "tags": ["Consumable"]},
         "6": {"name": "Champ item", "gold": {"total": 3000, "purchasable": True}, "maps": {"12": True}, "requiredChampion": "Gangplank"},
     }}
-    names = [line.split(" (")[0] for line in filter_items(raw)]
-    assert names == ["Berserker's Greaves", "Kraken Slayer"]
+    raw["data"]["7"] = {"name": "Guardian's Orb", "gold": {"total": 950, "purchasable": True},
+                        "maps": {"12": True}, "tags": ["SpellDamage"]}
+    raw["data"]["8"] = {"name": "Mejai's Soulstealer", "gold": {"total": 1235, "purchasable": True},
+                        "maps": {"12": True}, "tags": ["SpellDamage"]}
+    lines = filter_items(raw)
+    names = [line.split(" (")[0] for line in lines]
+    assert names == ["Berserker's Greaves", "Guardian's Orb", "Kraken Slayer", "Mejai's Soulstealer"]
+    assert "Guardian's Orb (950) [start-item]" in lines
 
 
 def test_advisor_dry_run_and_owned_augments():

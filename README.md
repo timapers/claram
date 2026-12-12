@@ -7,17 +7,24 @@ item om te kopen. Het advies houdt rekening met je champion, je build en de vija
 ```
 ARAM COACH · EZREAL                                  6s
 AUGMENTS  (links → rechts)
-● Spellblade Echo ★  spell-weave, extra cooldownreductie     (groen)
-● Iron Hide  reroll?  veilig tegen Zed, weinig damage         (geel)
-● Mana Shield  reroll  klein schild, lange cooldown           (rood)
+› Spellblade Echo ★  ability-spam plus autos              (groen)
+› Iron Hide  overleven tegen Zed-burst                    (geel)
+› Mana Shield  te klein schild, lange cooldown            (rood)
 ```
 
-De kaarten staan in dezelfde volgorde als op je scherm. De kleur is de beoordeling:
-**groen** = goede keuze, **geel** = bruikbaar maar waarschijnlijk rerollen, **rood** = zeker
-rerollen. ★ = de beste kaart. Elke kaart kan één keer gererold worden; een kaart die je al
-rerolde, krijgt "al gererold". Het itemadvies verschijnt nadat je een augment gekozen hebt.
+De kaarten staan in dezelfde volgorde als op je scherm. **Groen** = goede keuze,
+**geel** = bruikbaar maar waarschijnlijk rerollen, **rood** = zeker rerollen. ★ = de beste kaart.
 
-Zodra je terug leeft, krimpt de overlay tot één regel met het volgende item.
+Nadat je een augment kiest, krijg je de volgende 3 items in koopvolgorde, elk met waarom
+of wanneer:
+```
+VOLGENDE ITEMS
+› Trinity Force  eerst: Sheen-effect versterkt je Spellblade Echo
+› Mortal Reminder  anti-heal tegen Soraka en Vladimir
+› Guardian Angel  als Zed je blijft oneshotten
+```
+
+Zodra je terug leeft, krimpt de overlay tot één regel met het eerstvolgende item.
 
 ## Hoe het werkt
 1. Leest elke seconde Riot's officiële **Live Client Data API** (`127.0.0.1:2999`): champions,

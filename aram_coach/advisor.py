@@ -106,12 +106,16 @@ beter (waarschijnlijk rerollen);
   - "bad": past slecht, zeker rerollen.
   Meerdere kaarten mogen dezelfde rating hebben (bv. drie keer "good"). Bij de Headliner \
 Command Line (Hacked Rerolls) wordt een gererolde kaart een tier beter: wees dan strenger.
-- items: (alleen als daarom gevraagd wordt) de volgende 1 of 2 items om te kopen, rekening houdend met wat de speler al \
-heeft en met de vijanden (bv. anti-heal tegen veel healing, armor tegen veel AD, MR \
-tegen veel AP, tenacity tegen veel CC). Gebruik de exacte itemnamen uit de lijst \
-hieronder (of een Mayhem-item als dat duidelijk beter is). Geen items die de speler al heeft.
-- reason: Nederlands, maximaal 6 woorden, concreet (bv. "sustain tegen 3 assassins", \
-"synergie met je on-hit", "4 vijanden doen magic damage").
+- items: (alleen als daarom gevraagd wordt) de volgende 3 items in koopvolgorde, \
+rekening houdend met wat de speler al heeft, zijn augments en de vijanden (bv. anti-heal \
+tegen veel healing, armor tegen veel AD, MR tegen veel AP, tenacity tegen veel CC). \
+Gebruik de exacte itemnamen uit de lijst hieronder (of een Mayhem-item als dat duidelijk \
+beter is). Geen items die de speler al heeft.
+- reason bij augments: Nederlands, maximaal 6 woorden, concreet (bv. "sustain tegen 3 \
+assassins", "synergie met je on-hit").
+- reason bij items: Nederlands, maximaal 10 woorden: waarom, of in welke situatie \
+(bv. "eerst: anti-heal tegen Soraka en Vlad", "als Zed blijft snowballen", \
+"later, voor meer burst in teamfights").
 
 Regels
 - Je geeft een beoordeling; de speler beslist zelf.
@@ -126,7 +130,7 @@ zwaar doorwegen.
 
 def _build_system(items: list[str], patch: str) -> str:
     item_block = "\n".join(items) if items else "(itemlijst niet beschikbaar; gebruik je eigen kennis)"
-    return f"{SYSTEM_PROMPT}\nAfgewerkte items op ARAM (patch {patch}):\n{item_block}"
+    return f"{SYSTEM_PROMPT}\nAlle afgewerkte items op ARAM (patch {patch}):\n{item_block}"
 
 
 class Advisor:
@@ -198,7 +202,7 @@ class Advisor:
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
             advice.augments[i].rerolled = bool(rerolled and pos in rerolled)
-        advice.items = advice.items[:2]
+        advice.items = advice.items[:3]
         return advice
 
     # -- via Claude Code (je Claude Pro/Max-abonnement) -------------------------
@@ -295,7 +299,10 @@ def _fake_advice(state: GameState, with_cards: bool) -> Advice:
                 AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2, rating="ok"),
                 AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, rating="bad")
                 ] if with_cards else []
-    items = [] if with_cards else [Pick(name="Mercury's Treads", reason=f"{len(state.enemies)} vijanden met CC")]
+    items = [] if with_cards else [
+        Pick(name="Mercury's Treads", reason=f"eerst: {len(state.enemies)} vijanden met CC"),
+        Pick(name="Mortal Reminder", reason="tegen de healing van Soraka en Vlad"),
+        Pick(name="Maw of Malmortius", reason="als hun magic burst te veel wordt")]
     return Advice(cards_visible=with_cards, cards_top=0.2 if with_cards else 0,
                   cards_bottom=0.75 if with_cards else 0, augments=augments,
                   items=items)

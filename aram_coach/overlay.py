@@ -160,19 +160,14 @@ class Overlay:
             # Zelfde volgorde als op je scherm (links -> rechts), kleur = beoordeling.
             for pick in sorted(advice.augments, key=lambda p: p.x):
                 r = pick.rating if pick.rating in ("good", "ok", "bad") else "ok"
-                parts = [("● ", f"r_{r}"), (pick.name, f"r_{r}")]
+                parts = [("› ", f"r_{r}"), (pick.name, f"r_{r}")]
                 if pick.name == best and r == "good":
                     parts.append((" ★", "r_good"))
-                hint = {"ok": "reroll?", "bad": "reroll"}.get(r)
-                if pick.rerolled:
-                    hint = "al gererold"
-                if hint:
-                    parts.append((f"  {hint}", f"rs_{r}"))
                 if pick.reason:
                     parts.append((f"  {pick.reason}", "reason"))
                 lines.append(parts)
         if advice.items:
-            lines.append([("VOLGEND ITEM", "head")])
+            lines.append([("VOLGENDE ITEMS", "head")])
             for pick in advice.items:
                 lines.append(self._pick("›", "rank", pick.name, pick.reason))
         self._render(lines)
