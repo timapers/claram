@@ -104,7 +104,7 @@ def test_advisor_dry_run_and_owned_augments():
 
 def test_schema_matches_model():
     assert set(SCHEMA["required"]) == set(Advice.model_fields)
-    Advice.model_validate({"cards_visible": False, "augments": [], "reroll": "", "items": []})
+    Advice.model_validate({"cards_visible": False, "augments": [], "items": []})
 
 
 def test_vk():
@@ -219,3 +219,12 @@ def test_reroll_seen_against_reference_when_before_already_changed():
     t, shot = make_tracker()
     rerolled = thumb(screen([1, 7, 3]))
     assert t.classify(rerolled, rerolled, None) == (REROLL, 1)          # 'voor' was al veranderd
+
+
+def test_rerolled_card_cannot_be_rerolled_again():
+    adv = Advisor(Config(dry_run=True), [], "?")
+    a = adv.advise(make_state(), b"jpeg", [], rerolled=[2])             # C staat rechts (x=0.8)
+    assert not any(p.reroll for p in a.augments)
+    a = adv.advise(make_state(), b"jpeg", [], rerolled=[])
+    assert [p.name for p in a.augments if p.reroll] == ["Testaugment C"]
+    assert "positie 3e van links" in adv._user_content(make_state(), b"j", [], [2])[1]["text"]

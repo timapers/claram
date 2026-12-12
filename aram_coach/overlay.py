@@ -154,9 +154,12 @@ class Overlay:
         if advice.cards_visible and advice.augments:
             lines.append([("AUGMENTS", "head")])
             for i, pick in enumerate(advice.augments, start=1):
-                lines.append(self._pick(str(i), "top" if i == 1 else "rank", pick.name, pick.reason))
-            if advice.reroll:
-                lines.append([(f"↻ {advice.reroll}", "warn")])
+                parts = self._pick(str(i), "top" if i == 1 else "rank", pick.name, "")
+                if pick.reroll:
+                    parts.append(("  ↻ reroll", "warn"))
+                if pick.reason:
+                    parts.append((f"  {pick.reason}", "reason"))
+                lines.append(parts)
         if advice.items:
             lines.append([("VOLGEND ITEM", "head")])
             for pick in advice.items:

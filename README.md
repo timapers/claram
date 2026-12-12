@@ -9,11 +9,13 @@ ARAM COACH · EZREAL                    4s
 AUGMENTS
 1 Augment A  je abilities kunnen kritten
 2 Augment B  sustain tegen Zed en Vlad
-3 Augment C  weinig synergie met poke
-↻ Reroll Augment C
-VOLGEND ITEM
-› Maw of Malmortius  Zed, Vlad en Kai'Sa doen burst
+3 Augment C  ↻ reroll  weinig synergie met poke
 ```
+
+Elke kaart kan één keer gererold worden. "↻ reroll" staat bij elke kaart die voor jouw
+champion duidelijk slechter is dan een gemiddelde augment van dezelfde tier (0 tot 3 kaarten).
+Kaarten die je al rerolde, krijgen die tip niet meer. Het itemadvies verschijnt nadat je
+een augment gekozen hebt.
 
 Zodra je terug leeft, krimpt de overlay tot één regel met het volgende item.
 

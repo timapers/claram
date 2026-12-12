@@ -200,7 +200,11 @@ class App:
             else:
                 jpeg = None
             # Verse state net voor de vraag (items/goud kunnen veranderd zijn).
-            advice: Advice = self.advisor.advise(self.state or state, jpeg, list(self.tracker.owned))
+            with self.track_lock:
+                r = self.tracker.round
+                rerolled = sorted(r.rerolled) if r is not None and jpeg else []
+            advice: Advice = self.advisor.advise(self.state or state, jpeg, list(self.tracker.owned),
+                                                 rerolled)
         except AdviceError as e:
             log.warning("Advies mislukt: %s", e)
             self._advice_failed(auto_augment, str(e))
@@ -221,7 +225,7 @@ class App:
         if advice.items:
             self.last_item_key = self._item_key(self.state or state)
             self.last_item_advice = advice.model_copy(
-                update={"augments": [], "cards_visible": False, "reroll": ""})
+                update={"augments": [], "cards_visible": False})
         names = [p.name for p in advice.augments]
         # Een heranalyse van hetzelfde scherm (reroll, F7, of het verborgen scherm dat je
         # terug opende) telt niet als nieuw keuzescherm.
@@ -266,9 +270,12 @@ class App:
                 # Vorig scherm (open of verborgen) zonder herkende keuze: als onbekend noteren.
                 self.tracker.record_unknown_pick()
                 log.info("Vorige augmentkeuze niet herkend, genoteerd als onbekend")
+            rerolled = set(r.rerolled) if r is not None and same_screen else set()
             if r is not None and same_screen:
                 level = r.level
             self.tracker.open_round(level, cards, shot, advice.cards_top, advice.cards_bottom, advice)
+            if self.tracker.round is not None:
+                self.tracker.round.rerolled = rerolled
             click, self.pending_click = self.pending_click, None
         now = capture.grab_center(self.cfg.monitor).thumb()
         with self.track_lock:
@@ -283,6 +290,7 @@ class App:
             elif result == HIDDEN:
                 self._announce_hidden()
             elif result == REROLL:
+                self.tracker.round.rerolled.add(card)
                 log.info("Reroll tijdens het denken: opnieuw analyseren")
         return result
 
@@ -350,6 +358,9 @@ class App:
                     self._announce_hidden()
                 self._after_choice()
             elif result == REROLL:
+                with self.track_lock:
+                    if self.tracker.round is not None:
+                        self.tracker.round.rerolled.add(card)
                 log.info("Reroll van kaart %d: opnieuw analyseren", card + 1)
                 self.request_advice(manual=True, wait_s=10)
         except Exception:

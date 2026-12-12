@@ -54,6 +54,7 @@ class Round:
     reference: Image.Image
     advice: object = None
     hidden: bool = False
+    rerolled: set[int] = field(default_factory=set)   # posities (van links) die al gererold zijn
     opened_at: float = field(default_factory=time.monotonic)
 
     def half_width(self) -> float:

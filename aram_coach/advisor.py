@@ -24,7 +24,8 @@ class Pick(BaseModel):
 
 
 class AugmentPick(Pick):
-    x: float  # midden van de kaart in de screenshot, 0 = links, 1 = rechts
+    x: float              # midden van de kaart in de screenshot, 0 = links, 1 = rechts
+    reroll: bool = False  # deze kaart rerollen is waarschijnlijk beter dan houden
 
 
 class Advice(BaseModel):
@@ -32,7 +33,6 @@ class Advice(BaseModel):
     cards_top: float = 0.2      # bovenkant van de kaarten in de screenshot (0 = boven)
     cards_bottom: float = 0.8   # onderkant van de kaarten (zonder reroll-knoppen)
     augments: list[AugmentPick]
-    reroll: str
     items: list[Pick]
 
 
@@ -51,12 +51,11 @@ SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "x": {"type": "number"}},
-                "required": ["name", "reason", "x"],
+                               "x": {"type": "number"}, "reroll": {"type": "boolean"}},
+                "required": ["name", "reason", "x", "reroll"],
                 "additionalProperties": False,
             },
         },
-        "reroll": {"type": "string"},
         "items": {
             "type": "array",
             "items": {
@@ -67,7 +66,7 @@ SCHEMA = {
             },
         },
     },
-    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "reroll", "items"],
+    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items"],
     "additionalProperties": False,
 }
 
@@ -94,8 +93,12 @@ de screenshot (0 = linkerrand, 1 = rechterrand). Anders een lege lijst.
 - cards_top / cards_bottom: verticale positie van de bovenkant en onderkant van de \
 kaarten zelf (zonder reroll- of andere knoppen), als fractie van de hoogte van de \
 screenshot (0 = boven, 1 = onder). Zonder kaarten: 0 en 0.
-- reroll: als een kaart duidelijk slecht past voor deze champion, zeg welke het rerollen \
-waard is, bv. "Reroll <naam>". Anders een lege string.
+- reroll (per kaart): elke kaart kan 1 keer gererold worden; je verliest ze dan en krijgt \
+een willekeurige andere augment van dezelfde tier. Zet reroll=true voor ELKE kaart die \
+voor deze champion en build duidelijk slechter is dan wat een gemiddelde augment van \
+die tier zou opleveren (dat kunnen er 0, 1, 2 of 3 zijn). Nooit voor je nummer 1 als die \
+goed is, en nooit voor een kaart die al gererold werd. Bij de Headliner Command Line \
+(Hacked Rerolls) wordt de kaart een tier beter: dan is rerollen bijna altijd de moeite.
 - items: (alleen als daarom gevraagd wordt) de volgende 1 of 2 items om te kopen, rekening houdend met wat de speler al \
 heeft en met de vijanden (bv. anti-heal tegen veel healing, armor tegen veel AD, MR \
 tegen veel AP, tenacity tegen veel CC). Gebruik de exacte itemnamen uit de lijst \
@@ -151,10 +154,14 @@ class Advisor:
         return self._kits_text
 
     def _user_content(self, state: GameState, screenshot: bytes | None,
-                      owned: list[str] | None = None) -> list[dict]:
+                      owned: list[str] | None = None,
+                      rerolled: list[int] | None = None) -> list[dict]:
         parts = [f"Gamestate:\n{state.summary()}",
                  "Augments die de speler al heeft: " + (", ".join(owned) if owned else "nog geen")
                  + (" ('onbekend' = gekozen maar niet herkend)" if owned and "onbekend" in owned else "")]
+        if screenshot and rerolled:
+            pos = ", ".join(f"{i + 1}e van links" for i in sorted(rerolled))
+            parts.append(f"Al gererold op dit scherm (kan niet opnieuw): de kaart op positie {pos}.")
         if screenshot:
             parts.append("Screenshot: zijn er augmentkaarten zichtbaar, lees en rangschik ze en "
                          "laat items LEEG (itemadvies volgt nadat de speler gekozen heeft). "
@@ -171,12 +178,17 @@ class Advisor:
         return content
 
     def advise(self, state: GameState, screenshot: bytes | None,
-               owned: list[str] | None = None) -> Advice:
+               owned: list[str] | None = None, rerolled: list[int] | None = None) -> Advice:
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None)
         else:
-            advice = self._call_claude_code(state, screenshot, owned)
+            advice = self._call_claude_code(state, screenshot, owned, rerolled)
         advice.augments = advice.augments[:4]
+        # Een kaart die al gererold werd, kan niet nog eens (positie = volgorde van links).
+        by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
+        for pos, i in enumerate(by_x):
+            if rerolled and pos in rerolled:
+                advice.augments[i].reroll = False
         advice.items = advice.items[:2]
         return advice
 
@@ -201,7 +213,7 @@ class Advisor:
         return path
 
     def _call_claude_code(self, state: GameState, screenshot: bytes | None,
-                          owned: list[str] | None) -> Advice:
+                          owned: list[str] | None, rerolled: list[int] | None = None) -> Advice:
         """Eén niet-interactieve Claude Code-call (`claude -p`), ingelogd met je abonnement.
 
         Geen tools, geen sessiegeschiedenis, geen projectinstellingen: alleen deze vraag.
@@ -216,7 +228,7 @@ class Advisor:
             "--setting-sources", "",
         ]
         message = {"type": "user", "message": {
-            "role": "user", "content": self._user_content(state, screenshot, owned)}}
+            "role": "user", "content": self._user_content(state, screenshot, owned, rerolled)}}
         # Zonder deze variabelen gebruikt Claude Code je abonnement i.p.v. API-tegoed.
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
         workdir = Path(__file__).resolve().parent.parent / "cache"
@@ -272,8 +284,9 @@ def _fake_advice(state: GameState, with_cards: bool) -> Advice:
     time.sleep(1.0)
     augments = [AugmentPick(name="Testaugment A", reason="past bij je kit", x=0.5),
                 AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2),
-                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8)] if with_cards else []
+                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, reroll=True)
+                ] if with_cards else []
     items = [] if with_cards else [Pick(name="Mercury's Treads", reason=f"{len(state.enemies)} vijanden met CC")]
     return Advice(cards_visible=with_cards, cards_top=0.2 if with_cards else 0,
                   cards_bottom=0.75 if with_cards else 0, augments=augments,
-                  reroll="Reroll Testaugment C" if with_cards else "", items=items)
+                  items=items)
