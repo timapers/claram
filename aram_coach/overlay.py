@@ -195,8 +195,7 @@ class Overlay:
                     parts.append((f"  {pick.reason}", "reason"))
                 lines.append(parts)
         if advice.items:
-            late = any(getattr(p, "sell", "") for p in advice.items) or \
-                advice.items[0].name.lower() == "keep build"
+            late = advice.late_game or advice.items[0].name.lower() == "keep build"
             lines.append([("BUILD SWAPS" if late else "NEXT ITEMS", "head")])
             for i, pick in enumerate(advice.items, start=1):  # number = build order
                 lines.append(self._item_line(i, pick))

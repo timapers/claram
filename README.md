@@ -31,7 +31,7 @@ Items are numbered in build order, each with why or when. If an augment asks for
 items (e.g. a quest: "own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's
 Witchcap"), the item advice plans those items in.
 
-**Late game** (inventory full, usually all augments picked): F8 then optimizes your finished
+**Late game** (all 6 slots hold a finished item, usually all augments picked): F8 then optimizes your finished
 build for this specific game. It looks at the enemies (damage types, healing, shields, CC,
 dive) and your allies (what they already cover, e.g. anti-heal), and suggests swaps:
 which item to **sell** and what to buy instead, most impactful first. If the build is
@@ -39,15 +39,19 @@ already right, it says so.
 
 ```
 BUILD SWAPS
-1. Mercurial Scimitar  sell Doran's Blade  cleanse Malphite ult and Zed's mark
+1. Mercurial Scimitar  sell Lord Dominik's Regards  cleanse Malphite ult and Zed's mark
 2. Death's Dance  sell Manamune  Zed and Kai'Sa dive you
 ```
+
+With a full inventory that still has components or starter items (Long Sword, Tear, Doran's,
+basic Boots), it is not late game yet: F8 gives the next finished items, with which small item
+to sell for room.
 
 ## Hotkeys
 | Key | What |
 |---|---|
 | **F7** | Rate the augment cards on screen (screenshot + advice) |
-| **F8** | Next items, or late-game build optimization when your inventory is full |
+| **F8** | Next items, or late-game build optimization when all 6 slots hold a finished item |
 | **F9** | Show/hide the overlay |
 
 You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey_toggle`, F1â€“F24).
@@ -102,8 +106,22 @@ Update later with `git pull`.
 | `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |
 | `effort` | `low` = fastest (default), `medium`/`high` = more thorough but slower |
 | `hotkey_augments`, `hotkey_items`, `hotkey_toggle` | F1 to F24 |
-| `save_screenshots` | Keep the screenshots in `logs/` (useful when something goes wrong) |
+| `save_screenshots` | Keep the screenshots Claude read in the game log (useful when something goes wrong) |
 | `dry_run` | Test without Claude: fake advice |
+
+## Game log
+While you play, the coach keeps a log per game in `logs/games/<date>-<time>-<champion>/`,
+to improve the coach afterwards:
+
+| File | What |
+|---|---|
+| `events.jsonl` | Everything that happened: level-ups (augment screens at 3, 7, 11 and 15), items bought and sold, deaths, hotkeys, what Claude was asked and answered (and how fast), the choice screens with card positions, every click with the measured values, picks, rerolls, errors |
+| `start.json`, `end.json` | Raw game data at the start and just before the end (final items, KDA, levels) |
+| `snapshots.jsonl` | Raw game data every minute |
+| `shot-*.jpg`, `chat-*.jpg` | The screenshots Claude read (with `save_screenshots`) |
+
+If you restart the coach during a game, it continues in the same folder. Everything stays on
+your PC; zip the folder of a game to share it.
 
 ## Usage of your subscription
 Everything goes through your **Claude subscription**; no API key is needed. According to
@@ -126,7 +144,7 @@ shared with the Claude app. You can see your usage on claude.ai under Settings â
   `.venv\Scripts\python tools\test_advice.py C:\path\to\screenshot.png`
   - Without a screenshot it asks for items instead.
   - Run it **while a game is running** to use your real game state.
-  - Or pass a saved game state: `--state logs\game-....json` (the coach saves one at every game start).
+  - Or pass a saved game state: `--state logs\games\<game>\start.json` (or `end.json`).
   - Without a game and without `--state` it uses a **fake** game. Then you only test whether
     Claude reads the cards; the advice won't match your screenshot.
 - The whole coach with a fake game: start `tools\mock_live_client.py` and set in `config.json`
@@ -148,5 +166,5 @@ shared with the Claude app. You can see your usage on claude.ai under Settings â
   pick the screen up again.
 - Kits and scalings come from the LoL wiki and are cached per patch in `cache/`. If the wiki is
   unreachable, the coach falls back to Riot's data without numbers.
-- At every new game the coach saves the raw API data in `logs/`. If Riot ever puts augments
-  in the API, you'll see it there and in `logs/aram_coach.log`.
+- Every game gets its own folder in `logs/games/` (see below). If Riot ever puts augments
+  in the API, you'll see it in `start.json` there and in `logs/aram_coach.log`.

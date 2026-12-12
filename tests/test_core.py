@@ -265,7 +265,7 @@ def test_inventory_slots_and_sell_advice():
     me["items"].append(mock_live_client.item("Poro-Snax", 2052, 6))   # trinket slot: not counted
     state = game_state.parse(data)
     assert state.me.slots_used == 6
-    assert "items (6/6 slots - INVENTORY FULL)" in state.summary()
+    assert "items (6/6 slots - INVENTORY FULL, all finished items)" in state.summary()
     adv = Advisor(Config(dry_run=True), [], "?")
     a = adv.advise(state, None, [])
     assert a.items[1].sell == "Doran's Blade" and not a.items[0].sell
@@ -300,3 +300,39 @@ def test_same_game_after_restart_restores_augments(tmp_path):
     assert load_saved_augments(path, key, 5000.0) is None               # later game, same champs
     other = data | {"allPlayers": data["allPlayers"][:-1]}
     assert load_saved_augments(path, game_key(other), 1030.0) is None   # other players
+
+
+def test_late_game_only_with_finished_items():
+    from aram_coach.items import is_small, item_kinds
+    kinds = item_kinds({"data": {
+        "1055": {"name": "Doran's Blade", "gold": {"total": 450}, "tags": []},
+        "1036": {"name": "Long Sword", "gold": {"total": 350}, "into": ["3031"], "tags": []},
+        "3133": {"name": "Caulfield's Warhammer", "gold": {"total": 1050}, "into": ["6692"], "tags": []},
+        "3003": {"name": "Archangel's Staff", "gold": {"total": 2900}, "into": ["3040"], "tags": []},
+        "3041": {"name": "Mejai's Soulstealer", "gold": {"total": 1500}, "tags": []},
+        "1001": {"name": "Boots", "gold": {"total": 300}, "into": ["3006"], "tags": ["Boots"]},
+        "3006": {"name": "Berserker's Greaves", "gold": {"total": 1100}, "into": ["3172"], "tags": ["Boots"]},
+        "6672": {"name": "Kraken Slayer", "gold": {"total": 3000}, "tags": []},
+    }})
+    assert [k for k, small in kinds.items() if small] == ["1055", "1036", "3133", "1001"]
+    assert is_small(kinds, {"itemID": 221036, "rawDisplayName": "Item_1036_Name"})  # mode variant
+    assert not is_small(kinds, {"itemID": 999999})                                  # unknown
+
+    def build(names_ids):
+        data = mock_live_client.snapshot()
+        data["allPlayers"][0]["items"] = [mock_live_client.item(n, i, slot)
+                                          for slot, (n, i) in enumerate(names_ids)]
+        return game_state.parse(data, lambda raw: is_small(kinds, raw))
+
+    adv = Advisor(Config(dry_run=True), [], "?")
+    building = build([("Kraken Slayer", 6672), ("Berserker's Greaves", 3006), ("Long Sword", 1036),
+                      ("Doran's Blade", 1055), ("Archangel's Staff", 3003), ("Mejai's Soulstealer", 3041)])
+    assert building.me.slots_used == 6 and not building.me.build_finished
+    assert building.me.small_items == ["Long Sword", "Doran's Blade"]
+    text = adv._user_content(building, None, [])[0]["text"]
+    assert "STILL BUILDING" in text and "LATE GAME" not in text
+    done = build([("Kraken Slayer", 6672), ("Berserker's Greaves", 3006), ("Archangel's Staff", 3003),
+                  ("Mejai's Soulstealer", 3041), ("Kraken Slayer", 6672), ("Kraken Slayer", 6672)])
+    assert done.me.build_finished
+    assert "LATE GAME" in adv._user_content(done, None, [])[0]["text"]
+    assert adv.advise(done, None, []).late_game and not adv.advise(building, None, []).late_game

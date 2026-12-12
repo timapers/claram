@@ -64,3 +64,45 @@ def load_aram_items() -> tuple[str, list[str]]:
         return version, []
     cache_file.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
     return version, items
+
+
+def item_kinds(item_json: dict) -> dict[str, bool]:
+    """Item id -> True if it is a small item: a component, a starter item or tier-1 boots.
+
+    Those still have to become (or make room for) a finished item. Finished = legendary
+    items, tier-2 boots and the cheaper finished items (e.g. Mejai's).
+    """
+    out: dict[str, bool] = {}
+    for item_id, item in item_json.get("data", {}).items():
+        total = (item.get("gold") or {}).get("total", 0)
+        if "Boots" in (item.get("tags") or []):
+            out[item_id] = total < 900
+        else:
+            # Builds into something: a component (expensive ones like Archangel's turn into
+            # their upgrade by themselves, so those count as finished).
+            out[item_id] = total < 1000 or (bool(item.get("into")) and total < 2000)
+    return out
+
+
+def load_item_kinds(version: str) -> dict[str, bool]:
+    """item_kinds() for this patch (cached). Empty if the internet and the cache fail."""
+    cache_file = CACHE_DIR / f"item-kinds-{version}.json"
+    if cache_file.exists():
+        return json.loads(cache_file.read_text("utf-8"))
+    try:
+        kinds = item_kinds(_get_json(f"{DDRAGON}/cdn/{version}/data/en_US/item.json"))
+    except Exception:
+        cached = sorted(CACHE_DIR.glob("item-kinds-*.json"))
+        return json.loads(cached[-1].read_text("utf-8")) if cached else {}
+    CACHE_DIR.mkdir(exist_ok=True)
+    cache_file.write_text(json.dumps(kinds), encoding="utf-8")
+    return kinds
+
+
+def is_small(kinds: dict[str, bool], raw_item: dict) -> bool:
+    """For an item from the Live Client API. Unknown items count as finished."""
+    item_id = str(raw_item.get("itemID", ""))
+    if item_id in kinds:
+        return kinds[item_id]
+    base = re.match(r"Item_(\d+)_Name", str(raw_item.get("rawDisplayName", "")))
+    return bool(base and kinds.get(base.group(1), False))

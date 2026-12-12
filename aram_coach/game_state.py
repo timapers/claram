@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 STAT_KEYS = [
     ("attackDamage", "AD"), ("abilityPower", "AP"), ("armor", "armor"),
@@ -24,6 +25,12 @@ class Player:
     items: list[str] = field(default_factory=list)
     spells: list[str] = field(default_factory=list)
     slots_used: int = 0   # inventory slots taken (0-6, trinket not counted)
+    small_items: list[str] = field(default_factory=list)  # components, starter items, tier-1 boots
+
+    @property
+    def build_finished(self) -> bool:
+        """Late game: all 6 slots hold a finished item."""
+        return self.slots_used >= 6 and not self.small_items
 
     @property
     def kda(self) -> str:
@@ -51,7 +58,15 @@ class GameState:
                           else f"{label} {self.stats[k]:.2f}"
                           for k, label in STAT_KEYS if k in self.stats)
         status = "DEAD" if self.me.is_dead else "alive"
-        full = " - INVENTORY FULL" if self.me.slots_used >= 6 else ""
+        if self.me.build_finished:
+            full = " - INVENTORY FULL, all finished items"
+        elif self.me.slots_used >= 6:
+            full = (" - INVENTORY FULL, but not finished yet: "
+                    + ", ".join(self.me.small_items) + " (component/starter item)")
+        elif self.me.small_items:
+            full = " - not finished yet: " + ", ".join(self.me.small_items)
+        else:
+            full = ""
         lines = [
             f"Mode: {self.game_mode}, game time {minutes}:{seconds:02d}",
             f"YOU: {self.me.champion} lvl {self.me.level}, KDA {self.me.kda}, "
@@ -68,13 +83,16 @@ class GameState:
         return "\n".join(lines)
 
 
-def _player(raw: dict) -> Player:
+def _player(raw: dict, is_small: Callable[[dict], bool] | None = None) -> Player:
     scores = raw.get("scores") or {}
     spells_raw = raw.get("summonerSpells") or {}
     spells = [s.get("displayName", "?") for s in spells_raw.values() if isinstance(s, dict)]
     raw_items = sorted(raw.get("items") or [], key=lambda i: i.get("slot", 0))
     items = [i.get("displayName", "?") for i in raw_items if not i.get("consumable")]
     slots_used = len({i.get("slot") for i in raw_items if 0 <= int(i.get("slot", 6)) <= 5})
+    small = [i.get("displayName", "?") for i in raw_items
+             if is_small and not i.get("consumable") and 0 <= int(i.get("slot", 6)) <= 5
+             and is_small(i)]
     return Player(
         champion=raw.get("championName") or raw.get("rawChampionName") or "?",
         team=raw.get("team", "?"),
@@ -87,6 +105,7 @@ def _player(raw: dict) -> Player:
         items=items,
         spells=spells,
         slots_used=slots_used,
+        small_items=small,
     )
 
 
@@ -98,13 +117,14 @@ def _is_me(raw_player: dict, active: dict) -> bool:
     return False
 
 
-def parse(data: dict) -> GameState | None:
+def parse(data: dict, is_small: Callable[[dict], bool] | None = None) -> GameState | None:
+    """is_small(raw item) tells components/starter items apart from finished items."""
     active = data.get("activePlayer") or {}
     raw_players = data.get("allPlayers") or []
     me_raw = next((p for p in raw_players if _is_me(p, active)), None)
     if me_raw is None:
         return None  # e.g. spectator mode
-    me = _player(me_raw)
+    me = _player(me_raw, is_small)
     others = [_player(p) for p in raw_players if p is not me_raw]
     game = data.get("gameData") or {}
     return GameState(

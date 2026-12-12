@@ -11,7 +11,7 @@ import time
 
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from .champions import Champions
 from .config import Config
@@ -47,6 +47,11 @@ class Advice(BaseModel):
     augments: list[AugmentPick]
     items: list[ItemPick]
     gained_augment: str = ""  # augment the chat reports after a random augment
+    _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
+
+    @property
+    def late_game(self) -> bool:
+        return self._late_game
 
 
 class AdviceError(Exception):
@@ -143,7 +148,8 @@ for it; otherwise an empty string. Sell the item that adds least now: first star
 items (Doran's, Guardian's), then the weakest item for this game; boots only very late \
 and only if the upgrade is clearly worth more. Never sell an item a quest augment still \
 needs. If nothing is worth replacing, say so in the reason of a single item.
-- LATE GAME (the request says so: inventory full, usually all augments picked): the player \
+- LATE GAME (only when the request says so: inventory full of finished items, usually all \
+augments picked): the player \
 does not want the standard next items but the finished build optimized for THIS game. Look \
 at the whole build together with the player's augments (items that amplify an augment, \
 e.g. Sheen items with Spellblade Echo, are worth more; never sell an item a quest augment \
@@ -199,6 +205,8 @@ class Advisor:
         self._kits_key: tuple[str, ...] = ()
         self._kits_text = ""
         self.last_usage: dict = {}
+        self.last_request = ""      # the text of the last question (for the game log)
+        self.last_answer: dict = {}  # Claude's answer before any clean-up (for the game log)
 
     def reset(self) -> None:
         self._kits_key = ()
@@ -236,10 +244,17 @@ class Advisor:
         if screenshot:
             parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
                          "Leave items EMPTY. If no cards are visible, set cards_visible to false.")
-        elif state.me.slots_used >= 6:
+        elif state.me.build_finished:
             parts.append(f"Request: ITEMS - LATE GAME ({len(owned or [])} augments, inventory "
-                         "full). Optimize the finished build for the player's augments, these enemies and these allies: the "
+                         "full of finished items). Optimize the finished build for the player's augments, these enemies and these allies: the "
                          "swaps worth making (augments empty), or \"Keep build\".")
+        elif state.me.slots_used >= 6:
+            parts.append("Request: ITEMS - INVENTORY FULL, STILL BUILDING (not late game yet: "
+                         f"{', '.join(state.me.small_items)} still to replace). Give the next "
+                         "finished items (augments empty), tuned to the augments the player "
+                         "already has. For each, sell = the component or starter item to sell "
+                         "for room (never one that is part of that item's recipe: it gets used "
+                         "up when buying), or empty if buying frees a slot itself.")
         else:
             parts.append("Request: ITEMS. Give only the next items (augments empty), tuned to the "
                          "augments the player already has.")
@@ -260,12 +275,15 @@ class Advisor:
                owned: list[str] | None = None, rerolled: list[int] | None = None,
                chat: tuple[bytes, str] | None = None) -> Advice:
         """With a screenshot: rate the augment cards. Without: the next items."""
+        content = self._user_content(state, screenshot, owned, rerolled, chat)
+        self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None)
             if chat:
                 advice.gained_augment = "Testprismatic"
         else:
-            advice = self._call_claude_code(state, screenshot, owned, rerolled, chat)
+            advice = self._call_claude_code(state, content)
+        self.last_answer = advice.model_dump()
         advice.augments = advice.augments[:4]
         for pick in advice.augments:
             if pick.rating not in RATINGS:
@@ -276,6 +294,7 @@ class Advisor:
             advice.augments[i].rerolled = bool(rerolled and pos in rerolled)
         if screenshot:
             advice.items = []
+        advice._late_game = screenshot is None and state.me.build_finished
         advice.items = advice.items[:3]
         for pick in advice.items:
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
@@ -302,9 +321,7 @@ class Advisor:
             path.write_text(text, encoding="utf-8")
         return path
 
-    def _call_claude_code(self, state: GameState, screenshot: bytes | None,
-                          owned: list[str] | None, rerolled: list[int] | None = None,
-                          chat: tuple[bytes, str] | None = None) -> Advice:
+    def _call_claude_code(self, state: GameState, content: list[dict]) -> Advice:
         """One non-interactive Claude Code call (`claude -p`), signed in with your subscription.
 
         No tools, no session history, no project settings: just this question.
@@ -319,7 +336,7 @@ class Advisor:
             "--setting-sources", "",
         ]
         message = {"type": "user", "message": {
-            "role": "user", "content": self._user_content(state, screenshot, owned, rerolled, chat)}}
+            "role": "user", "content": content}}
         # Without these variables Claude Code uses your subscription instead of API credit.
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
         workdir = Path(__file__).resolve().parent.parent / "cache"
@@ -383,7 +400,7 @@ def _fake_advice(state: GameState, with_cards: bool) -> Advice:
                 AugmentPick(name="Testaugment C", reason="little synergy", x=0.8, left=0.72, right=0.88, rating="bad",
                             random_augment=True, effect="get a random Prismatic")
                 ] if with_cards else []
-    full = state.me.slots_used >= 6
+    full = state.me.build_finished
     items = [] if with_cards else [
         ItemPick(name="Mercury's Treads", reason=f"first: {len(state.enemies)} enemies with CC"),
         ItemPick(name="Mortal Reminder", reason="vs the healing of Soraka and Vlad",
