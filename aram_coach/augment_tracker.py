@@ -5,8 +5,8 @@ Per choice screen:
    left/right edge, 0-1) and the top/bottom of the cards.
 2. On a click we compare the screen just before and shortly after the click (locally, small
    grayscale images, no Claude call):
-   - every card column changed + click inside a card -> you picked that card, but only if
-     the cards are still gone a moment later (not a passing animation);
+   - click inside a card that was on screen at that moment, and that card changed
+     (the choice screen closes, or a next one appears) -> you picked that card;
    - every card column changed + click next to them -> you hid the screen (choice deferred);
    - one column changed                             -> that card was rerolled;
    - (almost) nothing changed                       -> the click did nothing.
@@ -201,13 +201,18 @@ class AugmentTracker:
             out.append(changed_fraction(before, after, c.x - hw, c.x + hw, y0, y1))
         return out
 
-    def cards_gone(self, now: Image.Image) -> bool:
-        """True if none of the cards of this screen are visible any more."""
-        if self.round is None:
-            return False
-        changes = self.column_changes(self.round.reference, now)
-        self.last_changes = [round(c, 2) for c in changes]
-        return min(changes) >= CLOSED_MIN
+    def showing_cards(self, img: Image.Image) -> bool:
+        """True if (most of) the cards of this screen are visible in img. Most, not all: the
+        card under your mouse lights up."""
+        assert self.round is not None
+        changes = sorted(self.column_changes(self.round.reference, img))
+        return changes[len(changes) // 2] <= REOPEN_MAX
+
+    def note_reroll(self, card: int, now: Image.Image) -> None:
+        """A card was rerolled: remember it, and that the screen now looks like this."""
+        if self.round is not None:
+            self.round.rerolled.add(card)
+            self.round.reference = now
 
     def classify(self, before: Image.Image | None, after: Image.Image,
                  clicked: int | None) -> tuple[str | None, int | None]:
@@ -220,11 +225,19 @@ class AugmentTracker:
         r = self.round
         if r is None:
             return None, None
+        if clicked is not None:
+            # A click inside a card picks it, if the cards were on screen when you clicked.
+            seen = before is None or self.showing_cards(before)
+            changes = self.column_changes(before if before is not None else r.reference, after)
+            self.last_changes = [round(c, 2) for c in changes] + ([] if seen else ["not on screen"])
+            if seen and changes[clicked] >= CLOSED_MIN:
+                return PICKED, clicked
+            return None, None
         log = []
         for base in ([before] if before is not None else []) + [r.reference]:
             changes = self.column_changes(base, after)
             log.append([round(c, 2) for c in changes])
-            result = self._judge(changes, clicked)
+            result = self._judge(changes)
             if result[0]:
                 self.last_changes = log
                 return result
@@ -232,9 +245,10 @@ class AugmentTracker:
         return None, None
 
     @staticmethod
-    def _judge(changes: list[float], clicked: int | None) -> tuple[str | None, int | None]:
+    def _judge(changes: list[float]) -> tuple[str | None, int | None]:
+        """For a click next to the cards: the screen hidden, or a card rerolled."""
         if min(changes) >= CLOSED_MIN:
-            return (PICKED, clicked) if clicked is not None else (HIDDEN, None)
+            return HIDDEN, None
         j = max(range(len(changes)), key=lambda i: changes[i])
         others = max((c for i, c in enumerate(changes) if i != j), default=0.0)
         if changes[j] >= REROLL_MIN and (others <= OTHERS_MAX or others * OTHERS_RATIO <= changes[j]):

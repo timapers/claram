@@ -20,11 +20,28 @@ def _clean(text: str) -> str:
     return re.sub(r"<[^>]+>", "", text or "").strip()
 
 
+def is_aram_id(item_id: str) -> bool:
+    """Normal items (up to 4 digits) and ARAM's own versions (12xxxx, e.g. Hubris).
+
+    Data Dragon also holds copies of items for other modes (22xxxx Arena, 77xxxx, ...), some
+    marked for the ARAM map too, while the normal item is not: Guardian Angel 773026 says ARAM,
+    3026 (the real one) says no. Those copies don't exist in the ARAM shop.
+    """
+    return len(item_id) <= 4 or (len(item_id) == 6 and item_id.startswith("12"))
+
+
+def item_names(lines: list[str]) -> set[str]:
+    """Names from the lines of filter_items(), lower case."""
+    return {line.split(" (")[0].strip().lower() for line in lines}
+
+
 def filter_items(item_json: dict) -> list[str]:
     """All finished, buyable items on ARAM (including cheap and starter items) as
     'Name (price): short description'. Components and consumables are left out."""
     out: dict[str, str] = {}
-    for item in item_json.get("data", {}).values():
+    for item_id, item in item_json.get("data", {}).items():
+        if not is_aram_id(item_id):
+            continue
         gold = item.get("gold") or {}
         tags = item.get("tags") or []
         if not gold.get("purchasable") or not (item.get("maps") or {}).get(ARAM_MAP):
@@ -51,11 +68,11 @@ def load_aram_items() -> tuple[str, list[str]]:
     try:
         version = _get_json(f"{DDRAGON}/api/versions.json")[0]
     except Exception:
-        cached = sorted(CACHE_DIR.glob("items-v2-*.json"))
+        cached = sorted(CACHE_DIR.glob("items-v3-*.json"))
         if not cached:
             return "?", []
-        return cached[-1].stem.removeprefix("items-v2-"), json.loads(cached[-1].read_text("utf-8"))
-    cache_file = CACHE_DIR / f"items-v2-{version}.json"  # v2: includes cheap and starter items
+        return cached[-1].stem.removeprefix("items-v3-"), json.loads(cached[-1].read_text("utf-8"))
+    cache_file = CACHE_DIR / f"items-v3-{version}.json"  # v3: only items that exist on ARAM
     if cache_file.exists():
         return version, json.loads(cache_file.read_text("utf-8"))
     try:
@@ -70,7 +87,7 @@ def item_kinds(item_json: dict) -> dict[str, bool]:
     """Item id -> True if it is a small item: a component, a starter item or tier-1 boots.
 
     Those still have to become (or make room for) a finished item. Finished = legendary
-    items, tier-2 boots and the cheaper finished items (e.g. Mejai's).
+    items, tier-2 boots and the cheaper finished items.
     """
     out: dict[str, bool] = {}
     for item_id, item in item_json.get("data", {}).items():

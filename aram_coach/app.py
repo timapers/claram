@@ -404,8 +404,6 @@ class App:
                 top=self.tracker.round.top, bottom=self.tracker.round.bottom,
                 click_while_thinking=list(click[:2]) if click else None, card_clicked=idx,
                 changes=self.tracker.last_changes, result=result)
-        if result == PICKED and not self._still_gone():
-            result, card = None, None
         with self.track_lock:
             if not self.tracker.is_open():
                 return None
@@ -414,7 +412,7 @@ class App:
             elif result == HIDDEN:
                 self._announce_hidden()
             elif result == REROLL:
-                self.tracker.round.rerolled.add(card)
+                self.tracker.note_reroll(card, now)
         return result
 
     def _tracking_active(self) -> bool:
@@ -487,8 +485,6 @@ class App:
                                        changes=self.tracker.last_changes, result=result)
                 if result:
                     break
-            if result == PICKED and not self._still_gone():
-                result = None
             if result == PICKED:
                 with self.track_lock:
                     name = self.tracker.record_pick(card)
@@ -499,8 +495,7 @@ class App:
                     self._announce_hidden()
             elif result == REROLL:
                 with self.track_lock:
-                    if self.tracker.round is not None:
-                        self.tracker.round.rerolled.add(card)
+                    self.tracker.note_reroll(card, after)
                 log.info("Card %d rerolled", card + 1)
                 self.gamelog.event("reroll", card=card)
                 self.post(self.overlay.set_status,
@@ -509,17 +504,6 @@ class App:
             log.exception("Error while recognizing your click")
         finally:
             self.resolving = False
-
-    def _still_gone(self) -> bool:
-        """A pick only counts if the cards stay gone (not a passing animation or effect)."""
-        time.sleep(1.0)
-        now = capture.grab_center(self.cfg.monitor).thumb()
-        with self.track_lock:
-            gone = self.tracker.cards_gone(now)
-            log.info("Pick check 1s later: change per card %s -> %s", self.tracker.last_changes,
-                     "cards gone, pick confirmed" if gone else "cards still there, no pick")
-            self.gamelog.event("pick_check", changes=self.tracker.last_changes, confirmed=gone)
-        return gone
 
     def _check_reopened(self) -> None:
         try:

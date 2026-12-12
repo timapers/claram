@@ -24,7 +24,7 @@ The cards are listed in the same order as on your screen. **Green** = good pick,
 NEXT ITEMS
 1. Trinity Force  first: Sheen procs with Spellblade Echo
 2. Mortal Reminder  anti-heal vs Soraka and Vladimir
-3. Guardian Angel  if Zed keeps one-shotting you
+3. Maw of Malmortius  if Zed keeps one-shotting you
 ```
 
 Items are numbered in build order, each with why or when. If an augment asks for certain
@@ -68,7 +68,9 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
 3. **Which augment you picked** is followed through your click, locally and without asking
    Claude: the coach knows where each card is and compares the screen just before and after
    your click:
-   - click **on a card** and the screen closes: that augment is picked;
+   - click **inside a card** (its exact area in the screenshot) while the cards are on screen,
+     and that card changes (the screen closes, or the next choice appears): that augment is
+     picked;
    - click **next to the cards** (e.g. hide) and the screen closes: choice **deferred**.
      Reopen it later and the same advice shows again;
    - **one card** changed: that was a **reroll**. Press F7 again to rate the new card.

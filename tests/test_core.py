@@ -165,6 +165,12 @@ def test_classify_pick_hide_reroll_and_noise():
     assert t.classify(before, rerolled, None) == (REROLL, 1)            # click on reroll button
     hover = thumb(screen([1, 2, 3], background=(48, 48, 58)))
     assert t.classify(before, hover, 1) == (None, None)
+    # Only the clicked card changes (e.g. it animates while the others fade slowly): still a pick.
+    assert t.classify(before, thumb(screen([1, 9, 3])), 1) == (PICKED, 1)
+    # A next choice screen right after the pick: every card changed. A pick.
+    assert t.classify(before, thumb(screen([4, 5, 6])), 2) == (PICKED, 2)
+    # Click where a card was, but the screen was hidden at that moment: no pick.
+    assert t.classify(world, thumb(_noise(98, (W, H))), 1) == (None, None)
     assert t.record_pick(1) == "B" and t.owned == ["B"] and not t.is_open()
 
 
@@ -195,8 +201,9 @@ def test_card_at_uses_card_edges_from_screenshot():
     assert t.card_at(int(W * 0.40), mid) is None                        # gap between two cards
     assert t.card_at(int(W * 0.57), mid) == 1
     assert t.card_at(int(W * 0.85), mid) is None
-    assert t.cards_gone(thumb(_noise(99, (W, H))))
-    assert not t.cards_gone(thumb(screen([1, 2, 3])))
+    assert not t.showing_cards(thumb(_noise(99, (W, H))))
+    assert t.showing_cards(thumb(screen([1, 2, 3])))
+    assert t.showing_cards(thumb(screen([1, 2, 8])))                     # one card lit up/changed
 
 
 def test_reroll_with_same_card_frame():
@@ -336,3 +343,29 @@ def test_late_game_only_with_finished_items():
     assert done.me.build_finished
     assert "LATE GAME" in adv._user_content(done, None, [])[0]["text"]
     assert adv.advise(done, None, []).late_game and not adv.advise(building, None, []).late_game
+
+
+def test_reroll_updates_the_reference():
+    t, shot = make_tracker()
+    rerolled = thumb(screen([1, 7, 3]))
+    t.note_reroll(1, rerolled)
+    assert t.round.rerolled == {1} and t.showing_cards(rerolled)
+    assert t.classify(rerolled, thumb(_noise(99, (W, H))), 1) == (PICKED, 1)
+
+
+def test_only_real_aram_items():
+    from aram_coach.items import filter_items, item_names
+    data = {"data": {
+        "3026": {"name": "Guardian Angel", "gold": {"total": 3200, "purchasable": True},
+                 "maps": {"12": False}, "tags": []},
+        "773026": {"name": "Guardian Angel", "gold": {"total": 2750, "purchasable": True},
+                   "maps": {"12": True}, "tags": []},
+        "3072": {"name": "Bloodthirster", "gold": {"total": 3400, "purchasable": True},
+                 "maps": {"12": True}, "tags": []},
+        "126697": {"name": "Hubris", "gold": {"total": 3000, "purchasable": True},
+                   "maps": {"12": True}, "tags": []},
+    }}
+    assert item_names(filter_items(data)) == {"bloodthirster", "hubris"}
+    adv = Advisor(Config(dry_run=True), filter_items(data), "?")
+    a = adv.advise(make_state(), None, [])
+    assert a.items == []        # the fake advice names items that are not in this short list

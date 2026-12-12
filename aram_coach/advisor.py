@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -14,8 +15,11 @@ from pathlib import Path
 from pydantic import BaseModel, PrivateAttr
 
 from .champions import Champions
+from .items import item_names
 from .config import Config
 from .game_state import GameState
+
+log = logging.getLogger("aram_coach")
 
 
 class Pick(BaseModel):
@@ -140,8 +144,8 @@ the chat says the player just got. Otherwise an empty string.
 - items: (only when asked) the next 3 items in buy order, taking into account what the \
 player already has, their augments and the enemies (e.g. anti-heal against lots of \
 healing, armor against lots of AD, MR against lots of AP, tenacity against lots of CC). \
-Use the exact item names from the list below (or a Mayhem item if clearly better). No \
-items the player already has.
+Use the exact item names from the list below: ONLY those can be bought on ARAM (e.g. \
+Guardian Angel cannot). No items the player already has.
 - sell (per item): if buying that item needs a free slot and the inventory is full (or \
 will be full after the earlier items in your list), the exact name of the item to sell \
 for it; otherwise an empty string. Sell the item that adds least now: first starter \
@@ -201,6 +205,7 @@ class Advisor:
     def __init__(self, cfg: Config, items: list[str], patch: str, champions: Champions | None = None):
         self.cfg = cfg
         self.system = _build_system(items, patch)
+        self.allowed = item_names(items)  # empty = no list (offline): don't filter
         self.champions = champions
         self._kits_key: tuple[str, ...] = ()
         self._kits_text = ""
@@ -295,6 +300,12 @@ class Advisor:
         if screenshot:
             advice.items = []
         advice._late_game = screenshot is None and state.me.build_finished
+        if self.allowed:
+            dropped = [p.name for p in advice.items
+                       if p.name.lower() != "keep build" and p.name.lower() not in self.allowed]
+            if dropped:
+                log.warning("Advice named items that don't exist on ARAM, left out: %s", dropped)
+                advice.items = [p for p in advice.items if p.name not in dropped]
         advice.items = advice.items[:3]
         for pick in advice.items:
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
