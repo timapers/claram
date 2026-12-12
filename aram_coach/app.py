@@ -24,9 +24,25 @@ from .live_client import LiveClient
 from .overlay import Overlay, make_dpi_aware
 
 LOG_DIR = ROOT / "logs"
+SAVE_PATH = LOG_DIR / "current_game.json"   # your augments, kept across a restart of the coach
 GAME_GONE_AFTER_S = 5.0
 AUGMENTS, ITEMS = "augments", "items"
 log = logging.getLogger("aram_coach")
+
+
+def load_saved_augments(path, key: list[str], started: float) -> dict | None:
+    """Augments saved earlier in this same game (the coach was restarted mid-game).
+
+    Same game = same players and champions, and it started at the same moment (with some
+    margin for pauses and lag).
+    """
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if saved.get("game") == key and abs(float(saved.get("started")) - started) < 300:
+            return saved
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 class App:
@@ -41,6 +57,8 @@ class App:
         self.last_seen = 0.0
         self.last_game_time = 0.0
         self.was_dead = False
+        self.game_key: list[str] | None = None
+        self.saved_owned: dict | None = None
 
         # Follow clicks to know which augment you really picked (local, no Claude).
         self.tracker = AugmentTracker()
@@ -110,8 +128,12 @@ class App:
             if self.in_game and now - self.last_seen > GAME_GONE_AFTER_S:
                 self._end_game()
             return
-        if not self.in_game or state.game_time + 5 < self.last_game_time:
-            self._start_game(data, state)
+        key = game_state.game_key(data)
+        same_game = key == self.game_key and state.game_time + 5 >= self.last_game_time
+        if not same_game:
+            self._start_game(data, state, key)
+        elif not self.in_game:
+            self._resume_game(state)  # the API was gone for a moment: same game, keep everything
         self.state = state
         self.last_seen = now
         self.last_game_time = state.game_time
@@ -123,6 +145,7 @@ class App:
             self.post(self.overlay.root.after, int(self.cfg.collapse_after_respawn_s * 1000),
                       self._collapse_if_alive)
         self.was_dead = state.me.is_dead
+        self._save_augments(state)
 
     def _item_key(self, state: game_state.GameState) -> tuple:
         """Item advice depends on your items, your augments and the enemies' items."""
@@ -135,20 +158,52 @@ class App:
                 and not self.tracker.is_open()):
             self.overlay.collapse()
 
-    def _start_game(self, data: dict, state: game_state.GameState) -> None:
+    def _save_augments(self, state: game_state.GameState) -> None:
+        with self.track_lock:
+            saved = self.tracker.saved()
+        if saved == self.saved_owned:
+            return
+        self.saved_owned = saved
+        try:
+            LOG_DIR.mkdir(exist_ok=True)
+            SAVE_PATH.write_text(json.dumps({"game": self.game_key,
+                                             "started": time.time() - state.game_time,
+                                             **saved}), encoding="utf-8")
+        except OSError:
+            log.exception("Could not save your augments")
+
+    def _resume_game(self, state: game_state.GameState) -> None:
         self.in_game = True
+        log.info("Game found again: %s as %s (augments kept: %s)", state.game_mode,
+                 state.me.champion, self.tracker.owned_text())
+        self.post(self.overlay.set_title, state.me.champion)
+        self.post(self.overlay.set_status, "ready", "ok")
+
+    def _start_game(self, data: dict, state: game_state.GameState, key: list[str]) -> None:
+        self.in_game = True
+        self.game_key = key
+        self.last_game_time = state.game_time
         self.was_dead = False
         self.advisor.reset()
         self.last_item_key, self.last_item_advice = None, None
         with self.track_lock:
             self.tracker.reset()
+            saved = load_saved_augments(SAVE_PATH, key, time.time() - state.game_time)
+            if saved:
+                self.tracker.restore(saved)
+            self.saved_owned = self.tracker.saved()
             self.armed = False
             self.pending_click = None
             self.pending_chat = None
         log.info("Game started: %s as %s", state.game_mode, state.me.champion)
         self.post(self.overlay.clear)
         self.post(self.overlay.set_title, state.me.champion)
-        self.post(self.overlay.set_status, "ready", "ok")
+        if saved and self.tracker.owned:
+            log.info("Same game as before the restart: augments restored (%s)", self.tracker.owned_text())
+            n = len(self.tracker.owned)
+            self.post(self.overlay.set_status, f"ready · {n} augment{'s' if n > 1 else ''} restored", "ok")
+        else:
+            self.post(self.overlay.set_status, "ready", "ok")
         champs = [state.me.champion, *[p.champion for p in state.allies + state.enemies]]
         threading.Thread(target=self.champions.prefetch, args=(champs,), daemon=True).start()
         # Keep the raw data: handy to see whether Riot ever puts augments in the API.

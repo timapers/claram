@@ -90,6 +90,14 @@ class AugmentTracker:
         self.last_changes: list[float] = []
         self.last_pick_random = False  # the last pick grants a random augment
 
+    def saved(self) -> dict:
+        """What you picked, to keep across a restart of the coach."""
+        return {"owned": list(self.owned), "effects": dict(self.effects)}
+
+    def restore(self, saved: dict) -> None:
+        self.owned = [str(n) for n in saved.get("owned") or []]
+        self.effects = {str(k): str(v) for k, v in (saved.get("effects") or {}).items()}
+
     # -- rounds --------------------------------------------------------------
     def open_round(self, level: int, cards: list[Card], shot: Shot, top: float = 0.2,
                    bottom: float = 0.8, advice: object = None) -> None:

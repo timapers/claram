@@ -121,6 +121,16 @@ def parse(data: dict) -> GameState | None:
     )
 
 
+def game_key(data: dict) -> list[str]:
+    """Identifies a game: you and the champions of all players. The same game after a restart
+    of the coach (or a short gap in the API) gives the same key."""
+    active = data.get("activePlayer") or {}
+    me = active.get("riotId") or active.get("summonerName") or "?"
+    players = sorted(f"{p.get('riotId') or p.get('summonerName')}:{p.get('championName')}"
+                     for p in data.get("allPlayers") or [])
+    return [str((data.get("gameData") or {}).get("gameMode")), me, *players]
+
+
 def find_augment_fields(data, path: str = "") -> list[str]:
     """Finds fields with 'augment' in the name (to notice if Riot ever exposes them)."""
     found: list[str] = []

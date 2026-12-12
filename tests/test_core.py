@@ -278,3 +278,25 @@ def test_items_request_has_no_augments():
     a = adv.advise(make_state(), None, ["Augment X"])
     assert not a.augments and len(a.items) == 3
     assert "Request: ITEMS" in adv._user_content(make_state(), None, [])[0]["text"]
+
+
+def test_same_game_after_restart_restores_augments(tmp_path):
+    import json
+    from aram_coach.app import load_saved_augments
+    from aram_coach.game_state import game_key
+    data = mock_live_client.snapshot()
+    key = game_key(data)
+    assert key == game_key(json.loads(json.dumps(data)))
+    t = AugmentTracker()
+    shot = Shot(screen([1, 2, 3]), left=0, top=0)
+    t.open_round(3, [Card("A", 0.3, effect="quest"), Card("B", 0.5)], shot)
+    t.record_pick(0)
+    path = tmp_path / "current_game.json"
+    path.write_text(json.dumps({"game": key, "started": 1000.0, **t.saved()}))
+    saved = load_saved_augments(path, key, 1030.0)                       # restart, same game
+    t2 = AugmentTracker()
+    t2.restore(saved)
+    assert t2.owned == ["A"] and t2.owned_for_advice() == ["A (quest)"]
+    assert load_saved_augments(path, key, 5000.0) is None               # later game, same champs
+    other = data | {"allPlayers": data["allPlayers"][:-1]}
+    assert load_saved_augments(path, game_key(other), 1030.0) is None   # other players
