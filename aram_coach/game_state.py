@@ -1,0 +1,132 @@
+"""Zet de ruwe allgamedata om naar een compact overzicht voor het advies."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+STAT_KEYS = [
+    ("attackDamage", "AD"), ("abilityPower", "AP"), ("armor", "armor"),
+    ("magicResist", "MR"), ("maxHealth", "HP"), ("attackSpeed", "AS"),
+    ("critChance", "crit"), ("abilityHaste", "AH"), ("lifeSteal", "lifesteal"),
+    ("omnivamp", "omnivamp"), ("moveSpeed", "MS"),
+]
+
+
+@dataclass
+class Player:
+    champion: str
+    team: str
+    level: int
+    kills: int
+    deaths: int
+    assists: int
+    is_dead: bool
+    respawn_timer: float
+    items: list[str] = field(default_factory=list)
+    spells: list[str] = field(default_factory=list)
+
+    @property
+    def kda(self) -> str:
+        return f"{self.kills}/{self.deaths}/{self.assists}"
+
+    def line(self) -> str:
+        items = ", ".join(self.items) if self.items else "geen items"
+        return f"{self.champion} (lvl {self.level}, {self.kda}) - {items}"
+
+
+@dataclass
+class GameState:
+    game_mode: str
+    game_time: float
+    me: Player
+    allies: list[Player]
+    enemies: list[Player]
+    gold: float
+    stats: dict[str, float]
+    ability_levels: dict[str, int] = field(default_factory=dict)
+
+    def summary(self) -> str:
+        minutes, seconds = divmod(int(self.game_time), 60)
+        stats = ", ".join(f"{label} {self.stats[k]:.0f}" if k != "attackSpeed" and k != "critChance"
+                          else f"{label} {self.stats[k]:.2f}"
+                          for k, label in STAT_KEYS if k in self.stats)
+        status = "DOOD" if self.me.is_dead else "leeft"
+        lines = [
+            f"Mode: {self.game_mode}, speeltijd {minutes}:{seconds:02d}",
+            f"JIJ: {self.me.champion} lvl {self.me.level}, KDA {self.me.kda}, "
+            f"{self.gold:.0f} goud, {status}",
+            f"  items: {', '.join(self.me.items) or 'geen'}",
+            f"  spells: {', '.join(self.me.spells)}",
+            f"  skillpunten: {' '.join(f'{k}{v}' for k, v in self.ability_levels.items()) or '?'}",
+            f"  stats: {stats}",
+            "TEAMGENOTEN:",
+            *[f"  {p.line()}" for p in self.allies],
+            "VIJANDEN:",
+            *[f"  {p.line()}" for p in self.enemies],
+        ]
+        return "\n".join(lines)
+
+
+def _player(raw: dict) -> Player:
+    scores = raw.get("scores") or {}
+    spells_raw = raw.get("summonerSpells") or {}
+    spells = [s.get("displayName", "?") for s in spells_raw.values() if isinstance(s, dict)]
+    items = [i.get("displayName", "?") for i in sorted(raw.get("items") or [], key=lambda i: i.get("slot", 0))
+             if not i.get("consumable")]
+    return Player(
+        champion=raw.get("championName") or raw.get("rawChampionName") or "?",
+        team=raw.get("team", "?"),
+        level=int(raw.get("level") or 0),
+        kills=int(scores.get("kills") or 0),
+        deaths=int(scores.get("deaths") or 0),
+        assists=int(scores.get("assists") or 0),
+        is_dead=bool(raw.get("isDead")),
+        respawn_timer=float(raw.get("respawnTimer") or 0.0),
+        items=items,
+        spells=spells,
+    )
+
+
+def _is_me(raw_player: dict, active: dict) -> bool:
+    for key in ("riotId", "summonerName", "riotIdGameName"):
+        mine = active.get(key)
+        if mine and raw_player.get(key) == mine:
+            return True
+    return False
+
+
+def parse(data: dict) -> GameState | None:
+    active = data.get("activePlayer") or {}
+    raw_players = data.get("allPlayers") or []
+    me_raw = next((p for p in raw_players if _is_me(p, active)), None)
+    if me_raw is None:
+        return None  # bv. toeschouwermodus
+    me = _player(me_raw)
+    others = [_player(p) for p in raw_players if p is not me_raw]
+    game = data.get("gameData") or {}
+    return GameState(
+        game_mode=str(game.get("gameMode", "?")),
+        game_time=float(game.get("gameTime") or 0.0),
+        me=me,
+        allies=[p for p in others if p.team == me.team],
+        enemies=[p for p in others if p.team != me.team],
+        gold=float(active.get("currentGold") or 0.0),
+        stats={k: float(v) for k, v in (active.get("championStats") or {}).items()
+               if isinstance(v, (int, float))},
+        ability_levels={slot: int((active.get("abilities") or {}).get(slot, {}).get("abilityLevel") or 0)
+                        for slot in ("Q", "W", "E", "R") if slot in (active.get("abilities") or {})},
+    )
+
+
+def find_augment_fields(data, path: str = "") -> list[str]:
+    """Zoekt velden met 'augment' in de naam (om te ontdekken of Riot ze ooit blootstelt)."""
+    found: list[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            sub = f"{path}.{key}" if path else key
+            if "augment" in key.lower():
+                found.append(sub)
+            found.extend(find_augment_fields(value, sub))
+    elif isinstance(data, list):
+        for i, value in enumerate(data[:12]):
+            found.extend(find_augment_fields(value, f"{path}[{i}]"))
+    return found

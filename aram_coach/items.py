@@ -1,0 +1,63 @@
+"""Actuele itemlijst voor de Howling Abyss uit Riot's Data Dragon (per patch gecachet)."""
+from __future__ import annotations
+
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+DDRAGON = "https://ddragon.leagueoflegends.com"
+ARAM_MAP = "12"
+CACHE_DIR = Path(__file__).resolve().parent.parent / "cache"
+
+
+def _get_json(url: str):
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", text or "").strip()
+
+
+def filter_items(item_json: dict) -> list[str]:
+    """Afgewerkte, koopbare items op ARAM als 'Naam (prijs): korte omschrijving'."""
+    out: dict[str, str] = {}
+    for item in item_json.get("data", {}).values():
+        gold = item.get("gold") or {}
+        tags = item.get("tags") or []
+        if not gold.get("purchasable") or not (item.get("maps") or {}).get(ARAM_MAP):
+            continue
+        if item.get("inStore") is False or item.get("hideFromAll"):
+            continue
+        if item.get("requiredChampion") or item.get("requiredAlly") or "Consumable" in tags or "Trinket" in tags:
+            continue
+        is_boots = "Boots" in tags and gold.get("total", 0) >= 900
+        is_final = not item.get("into") and gold.get("total", 0) >= 2000
+        if not (is_boots or is_final):
+            continue
+        name = item.get("name", "?")
+        desc = _clean(item.get("plaintext", ""))
+        out[name] = f"{name} ({gold.get('total')})" + (f": {desc}" if desc else "")
+    return sorted(out.values())
+
+
+def load_aram_items() -> tuple[str, list[str]]:
+    """(patchversie, itemregels). Valt terug op de cache als het internet faalt."""
+    CACHE_DIR.mkdir(exist_ok=True)
+    try:
+        version = _get_json(f"{DDRAGON}/api/versions.json")[0]
+    except Exception:
+        cached = sorted(CACHE_DIR.glob("items-*.json"))
+        if not cached:
+            return "?", []
+        return cached[-1].stem.removeprefix("items-"), json.loads(cached[-1].read_text("utf-8"))
+    cache_file = CACHE_DIR / f"items-{version}.json"
+    if cache_file.exists():
+        return version, json.loads(cache_file.read_text("utf-8"))
+    try:
+        items = filter_items(_get_json(f"{DDRAGON}/cdn/{version}/data/en_US/item.json"))
+    except Exception:
+        return version, []
+    cache_file.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    return version, items

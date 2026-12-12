@@ -1,0 +1,200 @@
+"""Klein, doorzichtig venster boven de game. Klikken gaan er dwars door (Windows)."""
+from __future__ import annotations
+
+import sys
+import tkinter as tk
+
+from .advisor import Advice
+from .config import Config
+
+BG = "#0e1217"
+BORDER = "#785a28"
+GOLD = "#c8aa6e"
+TEXT = "#e8e6e1"
+MUTED = "#8a8f98"
+GOOD = "#4fb37a"
+WARN = "#d9a43b"
+ERR = "#d9534f"
+
+
+def make_dpi_aware() -> None:
+    if sys.platform == "win32":
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+
+
+def _make_click_through(win: tk.Tk) -> None:
+    if sys.platform != "win32":
+        return
+    import ctypes
+    GWL_EXSTYLE = -20
+    WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x80000, 0x20
+    WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST = 0x80, 0x8000000, 0x8
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT
+                          | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
+
+
+class Overlay:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.root = tk.Tk()
+        self.root.title("ARAM Coach")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.attributes("-alpha", cfg.overlay_opacity)
+        self.root.configure(bg=BORDER)
+        self.root.geometry(f"+{cfg.overlay_x}+{cfg.overlay_y}")
+
+        # Op schermen met schaal 125%/150% groeit de tekst mee; de breedte dus ook.
+        self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0) if sys.platform == "win32" else 1.0
+        self.width = round(cfg.overlay_width * self.scale)
+
+        family = "Segoe UI" if sys.platform == "win32" else "Helvetica"
+        fs = cfg.font_size
+        self.f_small = (family, fs - 1)
+        self.f_text = (family, fs)
+        self.f_bold = (family, fs, "bold")
+        self.f_head = (family, fs - 1, "bold")
+
+        self.panel = tk.Frame(self.root, bg=BG, padx=7, pady=4)
+        self.panel.pack(padx=1, pady=1, fill="both")
+        head = tk.Frame(self.panel, bg=BG)
+        head.pack(fill="x")
+        self.title = tk.Label(head, text="ARAM COACH", fg=GOLD, bg=BG, font=self.f_head)
+        self.title.pack(side="left")
+        self.status = tk.Label(head, text="", fg=MUTED, bg=BG, font=self.f_small)
+        self.status.pack(side="right")
+        self.body = tk.Frame(self.panel, bg=BG)
+        self.body.pack(fill="x")
+
+        self.visible = True
+        self.advice: Advice | None = None
+        self.last_items: list = []
+        self.root.update_idletasks()
+        _make_click_through(self.root)
+        self._keep_on_top()
+
+    # -- opbouw ---------------------------------------------------------
+    def _new_text(self) -> tk.Text:
+        # De tekst zit in een vak met een vaste hoogte in pixels, die we na het tekenen
+        # exact meten (zo valt er nooit tekst weg, ook niet met grotere letters of schaal).
+        self.holder = tk.Frame(self.body, bg=BG, height=1)
+        self.holder.pack(fill="x")
+        self.holder.pack_propagate(False)
+        txt = tk.Text(self.holder, bg=BG, fg=TEXT, font=self.f_text, bd=0, highlightthickness=0,
+                      wrap="word", width=1, height=1, padx=0, pady=0, cursor="arrow",
+                      spacing1=1, spacing3=1)
+        txt.tag_configure("head", foreground=GOLD, font=self.f_head, spacing1=4)
+        txt.tag_configure("rank", foreground=MUTED, font=self.f_bold)
+        txt.tag_configure("top", foreground=GOOD, font=self.f_bold)
+        txt.tag_configure("name", foreground=TEXT, font=self.f_bold)
+        txt.tag_configure("reason", foreground=MUTED, font=self.f_small)
+        txt.tag_configure("warn", foreground=WARN, font=self.f_small)
+        txt.tag_configure("line", lmargin2=self.scale_px(16))
+        txt.pack(fill="both", expand=True)
+        return txt
+
+    def scale_px(self, px: int) -> int:
+        return round(px * self.scale)
+
+    def _render(self, lines: list[list[tuple[str, str]]]) -> None:
+        for child in self.body.winfo_children():
+            child.destroy()
+        if lines:
+            txt = self._new_text()
+            for i, parts in enumerate(lines):
+                if i:
+                    txt.insert("end", "\n")
+                start = txt.index("end-1c")
+                for text, tag in parts:
+                    txt.insert("end", text, tag)
+                txt.tag_add("line", start, "end-1c")
+            txt.config(state="disabled")
+            # Eerst ruim laten tekenen op de juiste breedte, dan de echte hoogte meten.
+            self.holder.config(height=self.scale_px(1200))
+            self.root.geometry(f"{self.width}x{self.scale_px(1300)}")
+            self.root.update()
+            pixels = txt.count("1.0", "end", "ypixels")
+            pixels = pixels[0] if isinstance(pixels, tuple) else pixels
+            self.holder.config(height=(pixels or 20) + self.scale_px(8))
+        self._fit()
+
+    def _fit(self) -> None:
+        self.root.update_idletasks()
+        h = self.panel.winfo_reqheight() + 2
+        self.root.geometry(f"{self.width}x{h}+{self.cfg.overlay_x}+{self.cfg.overlay_y}")
+
+    # -- publieke API (alleen vanuit de Tk-thread aanroepen) -------------
+    def set_title(self, champion: str | None) -> None:
+        self.title.config(text=f"ARAM COACH · {champion.upper()}" if champion else "ARAM COACH")
+
+    def set_status(self, text: str, kind: str = "muted") -> None:
+        color = {"muted": MUTED, "busy": WARN, "ok": GOOD, "error": ERR}[kind]
+        self.status.config(text=text, fg=color)
+        self._fit()
+
+    @staticmethod
+    def _pick(prefix: str, prefix_tag: str, name: str, reason: str) -> list[tuple[str, str]]:
+        parts = [(f"{prefix} ", prefix_tag), (name, "name")]
+        if reason:
+            parts.append((f"  {reason}", "reason"))
+        return parts
+
+    def show_advice(self, advice: Advice) -> None:
+        self.advice = advice
+        if advice.items:
+            self.last_items = list(advice.items)
+        lines: list[list[tuple[str, str]]] = []
+        if advice.cards_visible and advice.augments:
+            lines.append([("AUGMENTS", "head")])
+            for i, pick in enumerate(advice.augments, start=1):
+                lines.append(self._pick(str(i), "top" if i == 1 else "rank", pick.name, pick.reason))
+            if advice.reroll:
+                lines.append([(f"↻ {advice.reroll}", "warn")])
+        if advice.items:
+            lines.append([("VOLGEND ITEM", "head")])
+            for pick in advice.items:
+                lines.append(self._pick("›", "rank", pick.name, pick.reason))
+        self._render(lines)
+
+    def collapse(self) -> None:
+        """Na het respawnen: enkel het eerste itemadvies blijft staan, op één regel."""
+        if self.last_items:
+            self._render([self._pick("›", "rank", self.last_items[0].name, "")])
+        else:
+            self._render([])
+
+    def clear(self) -> None:
+        self.advice = None
+        self.last_items = []
+        self._render([])
+
+    def toggle(self) -> None:
+        self.visible = not self.visible
+        if self.visible:
+            self.root.deiconify()
+            _make_click_through(self.root)
+        else:
+            self.root.withdraw()
+
+    def _keep_on_top(self) -> None:
+        # De game kan het venster naar achter duwen. Zet het af en toe terug bovenaan, zonder
+        # focus te nemen of iets te hertekenen (dat kon de game kort laten haperen).
+        if self.visible:
+            if sys.platform == "win32":
+                import ctypes
+                HWND_TOPMOST = -1
+                SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_NOOWNERZORDER = 0x1, 0x2, 0x10, 0x200
+                user32 = ctypes.windll.user32
+                hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+            else:
+                self.root.attributes("-topmost", True)
+        self.root.after(5000, self._keep_on_top)

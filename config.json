@@ -1,0 +1,17 @@
+{
+  "claude_model": "opus",
+  "effort": "low",
+
+  "overlay_x": 12,
+  "overlay_y": 12,
+  "overlay_width": 400,
+  "overlay_opacity": 0.86,
+  "font_size": 11,
+
+  "hotkey_analyze": "F7",
+  "hotkey_toggle": "F8",
+
+  "augment_levels": [3, 7, 11, 15],
+  "dry_run": false,
+  "save_screenshots": true
+}
