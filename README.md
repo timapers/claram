@@ -76,7 +76,7 @@ Zodra je terug leeft, krimpt de overlay tot één regel met het eerstvolgende it
 | `overlay_x`, `overlay_y` | Positie in pixels (standaard linksboven) |
 | `overlay_width`, `font_size`, `overlay_opacity` | Grootte en doorzichtigheid |
 | `claude_model` | `sonnet` (standaard, zuiniger) of `opus` |
-| `effort` | `low` = snelst, `medium` = standaard, `high` = grondiger maar trager |
+| `effort` | `low` = snelst (standaard), `medium`/`high` = grondiger maar trager |
 | `hotkey_analyze`, `hotkey_toggle` | F1 t/m F24 |
 | `augment_levels` | Levels met een keuzescherm |
 | `save_screenshots` | Bewaar de screenshots in `logs/` (handig bij problemen) |
@@ -91,7 +91,7 @@ Claude-app. Je verbruik zie je op claude.ai onder Settings → Usage.
   één systeemprompt die de hele game gelijk blijft. Claude Code cachet die, dus per vraag
   komt er maar ±2.500 tokens nieuw bij (gamestate + screenshot), plus ±600 tokens antwoord.
 - Ongeveer 6–12 vragen per game: 4 augmentschermen, rerolls, en itemadvies als er iets veranderde.
-- Standaard `sonnet` op `medium`. Te traag? Zet `"effort": "low"`.
+- Standaard `sonnet` op `low` (ongeveer 3,5 s per advies). Grondiger? Zet `"effort": "medium"` (ongeveer 5,5 s).
 - Is je limiet bereikt, dan toont de overlay "limiet van je abonnement bereikt".
 - Een `ANTHROPIC_API_KEY` op je pc wordt bewust genegeerd, zodat er nooit API-tegoed verbruikt wordt.
 

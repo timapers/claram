@@ -132,6 +132,12 @@ Regels
 - Weeg in deze volgorde: synergie met de kit (gebruik de scalings: AP-, AD- of \
 HP-scaling, on-hit, ability-spam...) en met de augments en items die de speler al heeft; \
 daarna de vijandelijke compositie; daarna de teamcompositie.
+- Controleer bij elke augment eerst of de kit dat effect AL heeft. Een augment die iets \
+geeft wat de champion al van zichzelf heeft, is bijna waardeloos en krijgt "bad". \
+Voorbeelden: "abilities kunnen critten" op Gangplank (Q en de vaten critten al; R is magic \
+damage met lage ratio), extra on-hit voor een champion zonder auto-attacks, of mana-effecten \
+voor een champion zonder mana. Kijk ook welk deel van de kit het effect echt raakt \
+(welk damagetype, welke ratio's).
 - Augments die samen sterk zijn (een set, of effecten die elkaar versterken) mogen \
 zwaar doorwegen.
 """

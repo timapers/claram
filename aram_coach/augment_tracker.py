@@ -31,7 +31,7 @@ CLOSED_MIN = 0.35        # elke kolom minstens zoveel veranderd -> scherm dicht
 REROLL_MIN = 0.12        # de veranderde kolom bij een reroll (zelfde kader: enkel icoon/tekst wijzigt)
 OTHERS_MAX = 0.10        # de andere kolommen bleven (bijna) gelijk...
 OTHERS_RATIO = 3.0       # ...of minstens 3x minder veranderd dan de gererollde kaart
-REOPEN_MAX = 0.18        # alle kolommen lijken weer op het origineel -> scherm terug open
+REOPEN_MAX = 0.25        # alle kolommen lijken weer op het origineel -> scherm terug open
 ROUND_TIMEOUT_S = 150.0  # open scherm zonder herkende keuze
 
 

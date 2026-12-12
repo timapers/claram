@@ -302,16 +302,12 @@ class App:
     def _tracking_active(self) -> bool:
         return self.armed or self.tracker.round is not None
 
-    def _shop_reachable(self) -> bool:
-        """Een verborgen keuze kan je alleen terug openen als je dood bent of in de fontein staat."""
-        st = self.state
-        if st is None:
-            return False
-        return st.me.is_dead or st.game_time < 60 or time.monotonic() - self.respawned_at < 25
-
     def _mouse_down(self, x: int, y: int) -> None:
         self.click_before = None
-        if self.armed or self.tracker.is_open():
+        hidden = self.tracker.is_hidden()
+        if hidden and (self.resolving or time.monotonic() - self.last_reopen_check < 1.0):
+            return  # niet bij elke klik een beeld nemen terwijl de keuze verborgen is
+        if self.armed or self.tracker.is_open() or hidden:
             try:
                 self.click_before = capture.grab_center(self.cfg.monitor).thumb()
             except Exception:
@@ -326,11 +322,19 @@ class App:
             if self.resolving:
                 return
             if self.tracker.is_hidden():
-                if not self._shop_reachable() or time.monotonic() - self.last_reopen_check < 1.5:
+                if before is None:
                     return
                 self.last_reopen_check = time.monotonic()
-                self.resolving = True
-                target, args = self._check_reopened, ()
+                if self.tracker.looks_open_again(before):
+                    # De kaarten stonden al terug open toen je klikte (heropenen niet gezien):
+                    # deze klik is dus een keuze, reroll of opnieuw verbergen.
+                    self.tracker.reopen()
+                    log.info("Klik op terug geopende augmentkeuze %s", self.tracker.last_changes)
+                    self.resolving = True
+                    target, args = self._resolve_click, (self.tracker.card_at(x, y), before)
+                else:
+                    self.resolving = True
+                    target, args = self._check_reopened, ()
             elif self.tracker.is_open():
                 self.resolving = True
                 target, args = self._resolve_click, (self.tracker.card_at(x, y), before)
