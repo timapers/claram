@@ -221,10 +221,10 @@ def test_reroll_seen_against_reference_when_before_already_changed():
     assert t.classify(rerolled, rerolled, None) == (REROLL, 1)          # 'voor' was al veranderd
 
 
-def test_rerolled_card_cannot_be_rerolled_again():
+def test_ratings_and_rerolled_marker():
     adv = Advisor(Config(dry_run=True), [], "?")
     a = adv.advise(make_state(), b"jpeg", [], rerolled=[2])             # C staat rechts (x=0.8)
-    assert not any(p.reroll for p in a.augments)
-    a = adv.advise(make_state(), b"jpeg", [], rerolled=[])
-    assert [p.name for p in a.augments if p.reroll] == ["Testaugment C"]
+    assert {p.name: p.rating for p in a.augments} == {
+        "Testaugment A": "good", "Testaugment B": "ok", "Testaugment C": "bad"}
+    assert [p.name for p in a.augments if p.rerolled] == ["Testaugment C"]
     assert "positie 3e van links" in adv._user_content(make_state(), b"j", [], [2])[1]["text"]

@@ -23,9 +23,13 @@ class Pick(BaseModel):
     reason: str
 
 
+RATINGS = ("good", "ok", "bad")   # groen = nemen, geel = waarschijnlijk rerollen, rood = rerollen
+
+
 class AugmentPick(Pick):
-    x: float              # midden van de kaart in de screenshot, 0 = links, 1 = rechts
-    reroll: bool = False  # deze kaart rerollen is waarschijnlijk beter dan houden
+    x: float               # midden van de kaart in de screenshot, 0 = links, 1 = rechts
+    rating: str = "ok"     # good / ok / bad
+    rerolled: bool = False  # deze kaart werd al gererold (kan niet opnieuw)
 
 
 class Advice(BaseModel):
@@ -51,8 +55,9 @@ SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "x": {"type": "number"}, "reroll": {"type": "boolean"}},
-                "required": ["name", "reason", "x", "reroll"],
+                               "x": {"type": "number"},
+                               "rating": {"type": "string", "enum": list(RATINGS)}},
+                "required": ["name", "reason", "x", "rating"],
                 "additionalProperties": False,
             },
         },
@@ -93,12 +98,14 @@ de screenshot (0 = linkerrand, 1 = rechterrand). Anders een lege lijst.
 - cards_top / cards_bottom: verticale positie van de bovenkant en onderkant van de \
 kaarten zelf (zonder reroll- of andere knoppen), als fractie van de hoogte van de \
 screenshot (0 = boven, 1 = onder). Zonder kaarten: 0 en 0.
-- reroll (per kaart): elke kaart kan 1 keer gererold worden; je verliest ze dan en krijgt \
-een willekeurige andere augment van dezelfde tier. Zet reroll=true voor ELKE kaart die \
-voor deze champion en build duidelijk slechter is dan wat een gemiddelde augment van \
-die tier zou opleveren (dat kunnen er 0, 1, 2 of 3 zijn). Nooit voor je nummer 1 als die \
-goed is, en nooit voor een kaart die al gererold werd. Bij de Headliner Command Line \
-(Hacked Rerolls) wordt de kaart een tier beter: dan is rerollen bijna altijd de moeite.
+- rating (per kaart): elke kaart kan 1 keer gererold worden; je verliest ze dan en krijgt \
+een willekeurige andere augment van dezelfde tier. Beoordeel elke kaart afzonderlijk:
+  - "good": sterke keuze voor deze champion en build, houden;
+  - "ok": bruikbaar, maar een gemiddelde andere augment van deze tier is waarschijnlijk \
+beter (waarschijnlijk rerollen);
+  - "bad": past slecht, zeker rerollen.
+  Meerdere kaarten mogen dezelfde rating hebben (bv. drie keer "good"). Bij de Headliner \
+Command Line (Hacked Rerolls) wordt een gererolde kaart een tier beter: wees dan strenger.
 - items: (alleen als daarom gevraagd wordt) de volgende 1 of 2 items om te kopen, rekening houdend met wat de speler al \
 heeft en met de vijanden (bv. anti-heal tegen veel healing, armor tegen veel AD, MR \
 tegen veel AP, tenacity tegen veel CC). Gebruik de exacte itemnamen uit de lijst \
@@ -107,7 +114,7 @@ hieronder (of een Mayhem-item als dat duidelijk beter is). Geen items die de spe
 "synergie met je on-hit", "4 vijanden doen magic damage").
 
 Regels
-- Je geeft een rangschikking; de speler beslist zelf.
+- Je geeft een beoordeling; de speler beslist zelf.
 - Noem geen winrates of percentages.
 - Weeg in deze volgorde: synergie met de kit (gebruik de scalings: AP-, AD- of \
 HP-scaling, on-hit, ability-spam...) en met de augments en items die de speler al heeft; \
@@ -184,11 +191,13 @@ class Advisor:
         else:
             advice = self._call_claude_code(state, screenshot, owned, rerolled)
         advice.augments = advice.augments[:4]
-        # Een kaart die al gererold werd, kan niet nog eens (positie = volgorde van links).
+        for pick in advice.augments:
+            if pick.rating not in RATINGS:
+                pick.rating = "ok"
+        # Markeer kaarten die al gererold werden (positie = volgorde van links).
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
-            if rerolled and pos in rerolled:
-                advice.augments[i].reroll = False
+            advice.augments[i].rerolled = bool(rerolled and pos in rerolled)
         advice.items = advice.items[:2]
         return advice
 
@@ -282,9 +291,9 @@ class Advisor:
 
 def _fake_advice(state: GameState, with_cards: bool) -> Advice:
     time.sleep(1.0)
-    augments = [AugmentPick(name="Testaugment A", reason="past bij je kit", x=0.5),
-                AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2),
-                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, reroll=True)
+    augments = [AugmentPick(name="Testaugment A", reason="past bij je kit", x=0.5, rating="good"),
+                AugmentPick(name="Testaugment B", reason="goed tegen hun burst", x=0.2, rating="ok"),
+                AugmentPick(name="Testaugment C", reason="weinig synergie", x=0.8, rating="bad")
                 ] if with_cards else []
     items = [] if with_cards else [Pick(name="Mercury's Treads", reason=f"{len(state.enemies)} vijanden met CC")]
     return Advice(cards_visible=with_cards, cards_top=0.2 if with_cards else 0,

@@ -96,6 +96,9 @@ class Overlay:
         txt.tag_configure("name", foreground=TEXT, font=self.f_bold)
         txt.tag_configure("reason", foreground=MUTED, font=self.f_small)
         txt.tag_configure("warn", foreground=WARN, font=self.f_small)
+        for rating, color in (("good", GOOD), ("ok", WARN), ("bad", ERR)):
+            txt.tag_configure(f"r_{rating}", foreground=color, font=self.f_bold)
+            txt.tag_configure(f"rs_{rating}", foreground=color, font=self.f_small)
         txt.tag_configure("line", lmargin2=self.scale_px(16))
         txt.pack(fill="both", expand=True)
         return txt
@@ -152,11 +155,19 @@ class Overlay:
             self.last_items = list(advice.items)
         lines: list[list[tuple[str, str]]] = []
         if advice.cards_visible and advice.augments:
-            lines.append([("AUGMENTS", "head")])
-            for i, pick in enumerate(advice.augments, start=1):
-                parts = self._pick(str(i), "top" if i == 1 else "rank", pick.name, "")
-                if pick.reroll:
-                    parts.append(("  ↻ reroll", "warn"))
+            lines.append([("AUGMENTS  (links → rechts)", "head")])
+            best = advice.augments[0].name
+            # Zelfde volgorde als op je scherm (links -> rechts), kleur = beoordeling.
+            for pick in sorted(advice.augments, key=lambda p: p.x):
+                r = pick.rating if pick.rating in ("good", "ok", "bad") else "ok"
+                parts = [("● ", f"r_{r}"), (pick.name, f"r_{r}")]
+                if pick.name == best and r == "good":
+                    parts.append((" ★", "r_good"))
+                hint = {"ok": "reroll?", "bad": "reroll"}.get(r)
+                if pick.rerolled:
+                    hint = "al gererold"
+                if hint:
+                    parts.append((f"  {hint}", f"rs_{r}"))
                 if pick.reason:
                     parts.append((f"  {pick.reason}", "reason"))
                 lines.append(parts)

@@ -1,21 +1,21 @@
 # ARAM Coach
 
 Een kleine overlay voor **ARAM: Mayhem**. Als je augments mag kiezen, zie je linksboven
-de aangeboden augments in volgorde (beste eerst) met een korte reden, plus het volgende
+de aangeboden augments met een kleur (goed, twijfel, slecht) en een korte reden, plus het volgende
 item om te kopen. Het advies houdt rekening met je champion, je build en de vijanden.
 
 ```
-ARAM COACH · EZREAL                    4s
-AUGMENTS
-1 Augment A  je abilities kunnen kritten
-2 Augment B  sustain tegen Zed en Vlad
-3 Augment C  ↻ reroll  weinig synergie met poke
+ARAM COACH · EZREAL                                  6s
+AUGMENTS  (links → rechts)
+● Spellblade Echo ★  spell-weave, extra cooldownreductie     (groen)
+● Iron Hide  reroll?  veilig tegen Zed, weinig damage         (geel)
+● Mana Shield  reroll  klein schild, lange cooldown           (rood)
 ```
 
-Elke kaart kan één keer gererold worden. "↻ reroll" staat bij elke kaart die voor jouw
-champion duidelijk slechter is dan een gemiddelde augment van dezelfde tier (0 tot 3 kaarten).
-Kaarten die je al rerolde, krijgen die tip niet meer. Het itemadvies verschijnt nadat je
-een augment gekozen hebt.
+De kaarten staan in dezelfde volgorde als op je scherm. De kleur is de beoordeling:
+**groen** = goede keuze, **geel** = bruikbaar maar waarschijnlijk rerollen, **rood** = zeker
+rerollen. ★ = de beste kaart. Elke kaart kan één keer gererold worden; een kaart die je al
+rerolde, krijgt "al gererold". Het itemadvies verschijnt nadat je een augment gekozen hebt.
 
 Zodra je terug leeft, krimpt de overlay tot één regel met het volgende item.
 
