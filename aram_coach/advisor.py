@@ -18,7 +18,7 @@ from pathlib import Path
 from pydantic import BaseModel, PrivateAttr
 
 from .champions import Champions
-from .items import COMPONENT, augment_crit, item_names
+from .items import COMPONENT, Recipes, augment_crit, item_names
 from .config import Config
 from .game_state import GameState
 
@@ -58,6 +58,7 @@ class Advice(BaseModel):
     gained_augments: list[str] = []  # augments the chat says the player got / has chosen
     stat_anvils: bool = False  # the cards are Stat Anvil shards, not augments
     skill_order: str = ""     # game plan only: which abilities to max, first points
+    strong_augments: list[str] = []  # once per game: the augments in the pool strong for you
     _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
     _plan: bool = PrivateAttr(default=False)       # the game plan from the loading screen
 
@@ -109,9 +110,10 @@ SCHEMA = {
         "gained_augments": {"type": "array", "items": {"type": "string"}},
         "stat_anvils": {"type": "boolean"},
         "skill_order": {"type": "string"},
+        "strong_augments": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augments",
-                 "stat_anvils", "skill_order"],
+                 "stat_anvils", "skill_order", "strong_augments"],
     "additionalProperties": False,
 }
 
@@ -145,13 +147,28 @@ as precisely as you can (the player's clicks are matched to these). Otherwise an
 themselves (without reroll or other buttons), as a fraction of the screenshot height \
 (0 = top, 1 = bottom). Without cards: 0 and 0.
 - rating (per card): each card can be rerolled once; the player then loses it and gets a \
-random other augment of the same tier. Rate each card on its own:
-  - "good": strong pick for this champion and build, keep;
-  - "ok": usable, but an average other augment of this tier is probably better \
-(probably reroll);
-  - "bad": poor fit, definitely reroll.
-  Several cards may share a rating (e.g. three times "good"). With the Headliner Command \
-Line (Hacked Rerolls) a rerolled card goes up a tier: be stricter then.
+random other augment of the same tier. So don't just pick the best card on screen: weigh \
+every card against the POOL, what a reroll and the later screens can bring (the request \
+lists the augments in the pool that are strong for this player, per tier, with their share \
+of the tier). A reroll is a gamble: that share of the time a strong augment, otherwise \
+usually something average or weak for this champion. Rate each card on its own:
+  - "good": as good as the strong augments of its tier for this player (or better): keep;
+  - "ok": usable, but below the strong ones of its tier: probably reroll, more so when that \
+tier holds many strong augments for this player; keep it when few are strong or its \
+reroll is used;
+  - "bad": poor fit, worse than an average reroll: definitely reroll.
+  The same card gets the same rating whatever lies next to it: a strong card stays "good" \
+when a stronger one shows up after a reroll. Several cards may share a rating (e.g. three \
+times "good"). With the Headliner Command Line (Hacked Rerolls) a rerolled card goes up a \
+tier: be stricter then.
+- Think ahead too: the remaining screens (levels 7, 11 and 15) draw from the same pool. A \
+card that works with several strong augments of the pool, or with the build the player is \
+heading for, is worth more; one that blocks or duplicates what likely later picks give is \
+worth less. Don't count on one specific later augment.
+- strong_augments: only when the request asks for it, otherwise an empty list. Every \
+augment from the augment list at the end that would be a strong ("good") pick for THIS \
+champion in THIS game (kit, likely build, enemies, allies), all tiers, exact names: \
+roughly the best tenth to fifth of each tier.
 - effect (per card): what the card does, taken from the card text, at most 20 words. \
 Always copy conditions and rewards exactly: which items to buy or own, what you get for \
 it (e.g. "Quest: own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's Witchcap").
@@ -185,8 +202,11 @@ upgrade them soon. Only skip boots for a champion that can't or barely needs the
 will be full after the earlier items in your list), the exact name of the item to sell \
 for it; otherwise an empty string. Sell the item that adds least now: first starter \
 items (Doran's, Guardian's), then the weakest item for this game; boots only very late \
-and only if the upgrade is clearly worth more. Never sell an item a quest augment still \
-needs. If nothing is worth replacing, say so in the reason of a single item.
+and only if the upgrade is clearly worth more. Never sell boots whose defense this game \
+needs: Plated Steelcaps while most enemy damage is physical auto attacks, Mercury's Treads \
+vs lots of CC or magic damage; selling boots also costs a lot of movement speed. Never \
+sell an item a quest augment still needs. If nothing is worth replacing, say so in the \
+reason of a single item.
 - buy_now (first item only; empty for the others): what the player's current gold buys \
 towards that item right now, using the prices and recipes in the lists below: the item \
 itself if the gold covers it (components the player already owns lower the price); \
@@ -216,7 +236,7 @@ unless something changed since (enemy items, augments, the player keeps dying to
 something new). Never tell the player to sell an item listed as bought recently, unless \
 the build is clearly wrong for this game; then say why in the reason.
 - reason for augments: English, at most 6 words, concrete (e.g. "sustain vs 3 assassins", \
-"synergy with your on-hit").
+"synergy with your on-hit", "reroll: Gold has many for you").
 - reason for items: English, at most 10 words: why, or in which situation (e.g. "first: \
 anti-heal vs Soraka and Vlad", "if Zed keeps snowballing", "later, more teamfight burst").
 
@@ -244,6 +264,9 @@ compare that with what the other cards add. A big number on a stat the champion 
 scales with is worth little; a modest bonus to its main ratio can be worth a lot. \
 Headliner augments (e.g. Pentakill's HEAVY/POWER/THRASH/DOOM for Q/W/E/R) work on the \
 player's own ability: use that ability's exact numbers from the kit.
+- An augment that upgrades an item (e.g. Upgrade Death's Dance) does nothing until the \
+player owns that item: in the item advice, that item comes next (only tier-2 boots before \
+it), unless it really doesn't fit.
 - If an augment the player already has asks to buy or own certain items (e.g. a quest that \
 gives a better item), plan those items into the item advice unless they really don't fit. \
 Say in the reason that it's for the quest and what it gives. When rating such an augment, \
@@ -276,11 +299,12 @@ def _augment_list(augments: dict[str, str]) -> str:
 
 def _build_system(items: list[str], patch: str, augments: dict[str, str] | None = None) -> str:
     finished = [line for line in items if not line.startswith(COMPONENT)]
-    components = [line[len(COMPONENT):] for line in items if line.startswith(COMPONENT)]
+    components = [line[len(COMPONENT):].replace(" | from ", " = ")
+                  for line in items if line.startswith(COMPONENT)]
     item_block = "\n".join(finished) if finished else "(item list unavailable; use your own knowledge)"
     text = f"{SYSTEM_PROMPT}\nAll finished items on ARAM (patch {patch}), price and recipe:\n{item_block}"
     if components:
-        text += "\n\nComponents (price): " + ", ".join(components)
+        text += "\n\nComponents (price = recipe): " + ", ".join(components)
     if augments:
         text += ("\n\nAll ARAM: Mayhem augments with their exact values (LoL wiki; tier S = "
                  "Silver, G = Gold, P = Prismatic, H = headliner; \"X to Y\" = grows with level; "
@@ -343,6 +367,7 @@ class Advisor:
         self.system = _build_system(items, patch, augments)
         self.book = AugmentBook(augments)
         self.allowed = item_names(items)  # empty = no list (offline): don't filter
+        self.recipes = Recipes(items)
         self.champions = champions
         self._kits_key: tuple[str, ...] = ()
         self._kits_text = ""
@@ -350,10 +375,49 @@ class Advisor:
         self.last_request = ""      # the text of the last question (for the game log)
         self.last_answer: dict = {}  # Claude's answer before any clean-up (for the game log)
         self.last_items: tuple[float, str] | None = None  # (game time, previous item advice)
+        # The augments of the pool that are strong for you this game (asked once per game).
+        self.strong: list[str] = []
 
     def reset(self) -> None:
         self._kits_key = ()
         self.last_items = None
+        self.strong = []
+
+    def set_strong(self, names: list[str]) -> None:
+        """Keep the strong augments: exact names from the augment list, each once."""
+        out = []
+        for name in names:
+            found = self.book.find(name) if self.book.augments else name.strip()
+            if found and found not in out:
+                out.append(found)
+        self.strong = out
+
+    def pool_text(self, owned: list[str] | None) -> str:
+        """What a reroll or a later screen can bring, per tier: the strong augments for this
+        player and their share of the tier. Owned augments don't come again."""
+        if not self.strong:
+            return ("Augment pool: no shortlist for this game yet. Judge what a reroll or a later "
+                    "screen can bring from the augment list yourself (same tier).")
+        mine = {self.book.find(o) or o for o in owned or []}
+        tiers: dict[str, list[str]] = {}
+        for name in self.book.augments:
+            if name not in mine:
+                tiers.setdefault(self.book.augments[name].split(":", 1)[0], []).append(name)
+        lines = ["Augment pool (a reroll gives a random other augment of the card's tier; the "
+                 "later screens draw from it too). Strong for this player:"]
+        listed = set()
+        for tier, names in tiers.items():
+            strong = [n for n in self.strong if n in names]
+            listed.update(strong)
+            if strong:
+                lines.append(f"- {tier}: {len(strong)} of {len(names)} "
+                             f"({len(strong) / len(names):.0%}): {', '.join(strong)}")
+            else:
+                lines.append(f"- {tier}: none of {len(names)}")
+        rest = [n for n in self.strong if n not in listed and n not in mine]
+        if rest:  # no augment list (wiki offline): tiers unknown
+            lines.append("- " + ", ".join(rest))
+        return "\n".join(lines)
 
     def history_text(self, state: GameState, bought: dict[str, float] | None) -> str:
         """What the player bought lately and what you advised last time: against advice
@@ -387,6 +451,20 @@ class Advisor:
             ])
             self._kits_key = names
         return self._kits_text
+
+    def upgrades_text(self, state: GameState, owned: list[str] | None) -> str:
+        """An 'Upgrade X' augment only pays off once you own X: say so with every item
+        request until it's bought."""
+        lines = []
+        for aug in owned or []:
+            targets = self.recipes.upgrade_target(aug)
+            if not targets or any(t in state.me.items for t in targets):
+                continue
+            what = targets[0] if len(targets) == 1 else "one of " + ", ".join(targets)
+            lines.append(f"Augment {aug} upgrades {what}, but the player doesn't own it yet: "
+                         "it only pays off once bought, so make it the next finished item "
+                         "(only tier-2 boots may come first), unless it really doesn't fit.")
+        return "\n".join(lines)
 
     def _owned_text(self, owned: list[str] | None) -> str:
         """The player's augments, each with its full exact text (they matter all game long)."""
@@ -437,6 +515,11 @@ class Advisor:
             history = self.history_text(state, bought)
             if history:
                 parts.append(history)
+            upgrades = self.upgrades_text(state, owned)
+            if upgrades:
+                parts.append(upgrades)
+        if screenshot and not plan:
+            parts.append(self.pool_text(owned))
         if screenshot and rerolled:
             pos = ", ".join(_ordinal(i + 1) for i in sorted(rerolled))
             parts.append(f"Seen being rerolled on this screen (cannot be rerolled again): "
@@ -447,10 +530,12 @@ class Advisor:
                          "yet, ignore those numbers). Give skill_order, and in items the opening "
                          "build for this matchup: up to 4 items in buy order (boots per the boots "
                          "rule), with buy_now on the first = what to buy first with the starting "
-                         "gold. augments empty.")
+                         "gold. augments empty. Also fill strong_augments for this game.")
         elif screenshot:
             parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
-                         "Leave items EMPTY. If no cards are visible, set cards_visible to false.")
+                         "Leave items EMPTY. If no cards are visible, set cards_visible to false."
+                         + ("" if self.strong else " Also fill strong_augments for this game "
+                            "(there is no shortlist yet), and use it for the ratings."))
         elif state.me.build_finished:
             parts.append(f"Request: ITEMS - LATE GAME ({len(owned or [])} augments, inventory "
                          "full of finished items). Optimize the finished build for the player's augments, these enemies and these allies: the "
@@ -500,6 +585,8 @@ class Advisor:
             advice = _fake_advice(state, screenshot is not None and not plan)
             if plan:
                 advice.skill_order = "max Q > E > W · start Q, E, W · R at 6/11/16"
+            if plan or (screenshot is not None and not self.strong):
+                advice.strong_augments = sorted(self.book.augments)[:3] or ["Testaugment A"]
             if chat:
                 advice.gained_augments = ["Testprismatic"] if chat.random else [chat.card]
         else:
@@ -519,6 +606,9 @@ class Advisor:
         advice._plan = plan
         if not plan:
             advice.skill_order = ""
+        if (plan or screenshot) and not self.strong and advice.strong_augments:
+            self.set_strong(advice.strong_augments)
+            log.info("Strong augments in the pool for this game: %s", self.strong)
         advice.skill_order = advice.skill_order.strip()
         advice._late_game = screenshot is None and not plan and state.me.build_finished
         if self.allowed:

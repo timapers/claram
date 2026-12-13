@@ -31,6 +31,7 @@ def is_aram_id(item_id: str) -> bool:
 
 
 COMPONENT = "[component] "
+ITEMS_CACHE = "v5"  # v5: components with their recipe too
 
 
 def item_names(lines: list[str]) -> set[str]:
@@ -41,7 +42,7 @@ def item_names(lines: list[str]) -> set[str]:
 def filter_items(item_json: dict) -> list[str]:
     """All finished, buyable items on ARAM (including cheap and starter items) as
     'Name (price): short description | from A + B', then the components as
-    '[component] Name (price)'. Consumables are left out."""
+    '[component] Name (price) | from A + B'. Consumables are left out."""
     data = item_json.get("data", {})
     names = {i: _clean(it.get("name", "?")) for i, it in data.items()}
     out: dict[str, str] = {}
@@ -61,13 +62,14 @@ def filter_items(item_json: dict) -> list[str]:
         is_boots = "Boots" in tags and total >= 900
         is_final = not item.get("into") and total > 0
         name = names[item_id]
+        recipe = " + ".join(names[c] for c in item.get("from") or [] if c in names)
         if not (is_boots or is_final):
             if total > 0:
-                components[name] = f"{COMPONENT}{name} ({total})"
+                components[name] = (f"{COMPONENT}{name} ({total})"
+                                    + (f" | from {recipe}" if recipe else ""))
             continue
         desc = _clean(item.get("plaintext", ""))
         label = " [start-item]" if total < 1000 and not is_boots else ""
-        recipe = " + ".join(names[c] for c in item.get("from") or [] if c in names)
         out[name] = (f"{name} ({total}){label}" + (f": {desc}" if desc else "")
                      + (f" | from {recipe}" if recipe else ""))
     return sorted(out.values()) + sorted(components.values())
@@ -79,11 +81,12 @@ def load_aram_items() -> tuple[str, list[str]]:
     try:
         version = _get_json(f"{DDRAGON}/api/versions.json")[0]
     except Exception:
-        cached = sorted(CACHE_DIR.glob("items-v4-*.json"))
+        cached = sorted(CACHE_DIR.glob(f"items-{ITEMS_CACHE}-*.json"))
         if not cached:
             return "?", []
-        return cached[-1].stem.removeprefix("items-v4-"), json.loads(cached[-1].read_text("utf-8"))
-    cache_file = CACHE_DIR / f"items-v4-{version}.json"  # v4: with recipes and components
+        return (cached[-1].stem.removeprefix(f"items-{ITEMS_CACHE}-"),
+                json.loads(cached[-1].read_text("utf-8")))
+    cache_file = CACHE_DIR / f"items-{ITEMS_CACHE}-{version}.json"
     if cache_file.exists():
         return version, json.loads(cache_file.read_text("utf-8"))
     try:
@@ -184,3 +187,48 @@ def augment_crit(text: str) -> float:
             continue
         total += float(m.group(1)) / 100
     return total
+
+
+_LINE = re.compile(r"^(?:\[component\] )?(.+?) \((\d+)\)")
+
+
+class Recipes:
+    """Recipes from the lines of filter_items(), components included."""
+
+    def __init__(self, lines: list[str]):
+        self.price: dict[str, int] = {}
+        self.parts: dict[str, list[str]] = {}
+        self.finished: list[str] = []
+        for line in lines:
+            m = _LINE.match(line)
+            if not m:
+                continue
+            name = m.group(1)
+            self.price[name] = int(m.group(2))
+            _, _, recipe = line.partition(" | from ")
+            self.parts[name] = [p.strip() for p in recipe.split(" + ") if p.strip()]
+            if not line.startswith(COMPONENT):
+                self.finished.append(name)
+
+    def built_from(self, component: str) -> list[str]:
+        """Finished items with this component somewhere in their recipe."""
+        def contains(item: str, depth: int = 0) -> bool:
+            parts = self.parts.get(item, [])
+            return component in parts or (depth < 4 and any(contains(p, depth + 1) for p in parts))
+        return sorted(i for i in self.finished if contains(i))
+
+    def upgrade_target(self, augment: str) -> list[str]:
+        """'Upgrade Death's Dance' -> ["Death's Dance"]; 'Upgrade Collector' -> ["The Collector"];
+        'Upgrade Sheen' -> the items built from Sheen. Empty if not an item augment."""
+        if not augment.lower().startswith("upgrade "):
+            return []
+        target = augment[len("upgrade "):].strip().lower()
+        exact = [i for i in self.finished if i.lower() == target]
+        if exact:
+            return exact
+        partial = [i for i in self.finished
+                   if re.search(rf"(^|\s){re.escape(target)}(\s|$)", i.lower())]
+        if partial:
+            return partial
+        component = next((n for n in self.price if n.lower() == target and n not in self.finished), None)
+        return self.built_from(component) if component else []

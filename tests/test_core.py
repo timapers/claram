@@ -74,7 +74,7 @@ def test_filter_items():
     from aram_coach.items import item_names
     assert "dagger" not in item_names(lines) and "kraken slayer" in item_names(lines)
     system = Advisor(Config(dry_run=True), lines, "?").system
-    assert "Components (price): B. F. Sword (1300), Dagger (250)" in system
+    assert "Components (price = recipe): B. F. Sword (1300), Dagger (250)" in system
 
 
 def test_advisor_dry_run_and_owned_augments():
@@ -605,3 +605,152 @@ def test_item_advice_remembers_purchases_and_its_previous_advice():
     adv.reset()
     assert "previous item advice" not in adv._user_content(later, None, [])[-1]["text"]
     assert "Never tell the player to sell an item listed as bought recently" in adv.system
+
+
+def test_lifesteal_and_omnivamp_as_percentages():
+    """The API gives life steal as a fraction (0.125): rounded to a whole number it read 0."""
+    state = make_state()
+    state.stats.update(lifeSteal=0.125, omnivamp=0.08)
+    text = state.summary()
+    assert "lifesteal 12%" in text and "omnivamp 8%" in text
+
+
+def test_components_carry_their_recipe():
+    raw = {"data": {
+        "1": {"name": "Death's Dance", "gold": {"total": 3300, "purchasable": True}, "maps": {"12": True},
+              "from": ["2", "3"]},
+        "2": {"name": "Steel Sigil", "gold": {"total": 1100, "purchasable": True}, "maps": {"12": True},
+              "from": ["4", "3", "4"], "into": ["1"]},
+        "3": {"name": "Long Sword", "gold": {"total": 350, "purchasable": True}, "maps": {"12": True},
+              "into": ["1", "2"]},
+        "4": {"name": "Cloth Armor", "gold": {"total": 300, "purchasable": True}, "maps": {"12": True},
+              "into": ["2"]},
+    }}
+    lines = filter_items(raw)
+    assert "[component] Steel Sigil (1100) | from Cloth Armor + Long Sword + Cloth Armor" in lines
+    system = Advisor(Config(dry_run=True), lines, "?").system
+    assert "Steel Sigil (1100) = Cloth Armor + Long Sword + Cloth Armor" in system
+    assert "Components (price = recipe): Cloth Armor (300), Long Sword (350), Steel Sigil" in system
+
+
+UPGRADE_LINES = [
+    "Death's Dance (3300) | from Steel Sigil + Pickaxe + Caulfield's Warhammer",
+    "The Collector (3000) | from Pickaxe + Serrated Dirk + Cloak of Agility",
+    "Trinity Force (3333) | from Sheen + Phage + Hearthbound Axe",
+    "Lich Bane (2900) | from Sheen + Aether Wisp + Blasting Wand",
+    "Eclipse (2900) | from Caulfield's Warhammer + Pickaxe + Long Sword",
+    "[component] Sheen (900)",
+    "[component] Pickaxe (875)",
+]
+
+
+def test_upgrade_augment_targets():
+    from aram_coach.items import Recipes
+    r = Recipes(UPGRADE_LINES)
+    assert r.upgrade_target("Upgrade Death's Dance") == ["Death's Dance"]
+    assert r.upgrade_target("Upgrade Collector") == ["The Collector"]
+    assert r.upgrade_target("Upgrade Sheen") == ["Lich Bane", "Trinity Force"]
+    assert r.upgrade_target("Upgrade Immolate") == [] and r.upgrade_target("Escape Plan") == []
+
+
+def test_item_question_puts_the_upgraded_item_first():
+    """Upgrade Death's Dance picked, but the advice kept Sundered Sky before Death's Dance."""
+    adv = Advisor(Config(dry_run=True), UPGRADE_LINES, "?")
+    state = make_state(game_time=400.0)
+    state.me.items = ["Eclipse"]
+    text = adv._user_content(state, None, ["Upgrade Death's Dance"])[-1]["text"]
+    assert "Augment Upgrade Death's Dance upgrades Death's Dance, but the player doesn't own it yet" in text
+    assert "doesn't own it yet" not in adv._user_content(state, b"j", ["Upgrade Death's Dance"])[-1]["text"]
+    state.me.items = ["Eclipse", "Death's Dance"]
+    assert "doesn't own it yet" not in adv._user_content(state, None, ["Upgrade Death's Dance"])[-1]["text"]
+    state.me.items = ["Lich Bane"]
+    assert "doesn't own it yet" not in adv._user_content(state, None, ["Upgrade Sheen"])[-1]["text"]
+    assert "Never sell boots whose defense this game needs" in adv.system
+
+
+def _bare_app(tracker):
+    """An App without game, overlay or network: just what request() needs."""
+    import queue as _queue
+    import threading as _threading
+    from aram_coach import app as app_mod
+    a = object.__new__(app_mod.App)
+    a.cfg, a.ui, a.state = Config(dry_run=True), _queue.Queue(), make_state()
+    a.tracker, a.track_lock = tracker, _threading.RLock()
+    a.checks, a.armed, a.queued = 0, False, None
+    a.call_lock = _threading.Lock()
+    a.last_item_advice, a.last_item_key = None, None
+    a.overlay = type("O", (), {"show_advice": None, "set_status": None})()
+    events = []
+    a.gamelog = type("G", (), {"event": lambda self, name, **kw: events.append(name)})()
+    submitted = []
+    a.worker = type("W", (), {"submit": lambda self, *args: submitted.append(args)})()
+    return a, events, submitted
+
+
+def test_f7_on_the_unchanged_rated_screen_reuses_the_advice(monkeypatch):
+    """F7 pressed again while Claude was still busy: the queued request asked again for the
+    same cards (8 s, same answer). Now it shows the advice it already has."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    t.round.advice = "the advice"
+    a, events, submitted = _bare_app(t)
+    current = {"img": screen([1, 2, 3])}
+    monkeypatch.setattr(app_mod.capture, "grab_center", lambda monitor=1: Shot(current["img"], 100, 50))
+    a.request(app_mod.AUGMENTS)
+    assert events[-1] == "advice_reused" and not submitted
+    assert a.ui.get_nowait()[1] == ("the advice",)
+    # A card looks different (a reroll the coach didn't see): ask Claude.
+    current["img"] = screen([1, 9, 3])
+    a.request(app_mod.AUGMENTS)
+    assert events[-1] == "hotkey" and len(submitted) == 1
+    a.call_lock.release()
+    # A reroll seen since the rating: ask Claude, even if the image matches.
+    current["img"] = screen([1, 2, 3])
+    t.round.changed.add(1)
+    a.request(app_mod.AUGMENTS)
+    assert len(submitted) == 2
+
+
+POOL = {
+    "Goliath": "Silver: Gain 35% size and 15% health.",
+    "Tank Engine": "Silver: Gain health on takedown.",
+    "Fortified": "Silver: Gain 20 armor.",
+    "Mystic Guard": "Silver: Gain 20 magic resist.",
+    "Blunt Force": "Gold: Gain 20% attack damage.",
+    "Twin Fire": "Gold: Ability damage fires a missile.",
+    "Urf's Champion": "Prismatic: Quest: score 18 takedowns.",
+    "Omni Soul": "Prismatic: Gain 3 random Dragon Souls.",
+}
+
+
+def test_augment_pool_per_tier():
+    """Rate the cards against what a reroll or a later screen can bring, not only against
+    each other."""
+    adv = Advisor(Config(dry_run=True), [], "?", augments=POOL)
+    assert "no shortlist for this game yet" in adv.pool_text([])
+    adv.set_strong(["Goliath", "Tank Engin", "Blunt Force", "Urf's Champion", "Not An Augment", "Goliath"])
+    assert adv.strong == ["Goliath", "Tank Engine", "Blunt Force", "Urf's Champion"]
+    text = adv.pool_text(["Urf's Champion"])
+    assert "- Silver: 2 of 4 (50%): Goliath, Tank Engine" in text
+    assert "- Gold: 1 of 2 (50%): Blunt Force" in text
+    assert "- Prismatic: none of 1" in text                          # owned: can't come again
+    assert "weigh every card against the POOL" in adv.system
+    assert "strong_augments" in SCHEMA["required"]
+
+
+def test_pool_asked_once_per_game():
+    adv = Advisor(Config(dry_run=True), [], "?", augments=POOL)
+    state = make_state()
+    first = adv._user_content(state, b"j", [])[-1]["text"]
+    assert "Also fill strong_augments" in first
+    adv.advise(state, b"j", [])                                       # first F7 fills the pool
+    assert adv.strong
+    later = adv._user_content(state, b"j", [])[-1]["text"]
+    assert "Also fill strong_augments" not in later and "Augment pool (" in later
+    assert "Augment pool" not in adv._user_content(state, None, [])[-1]["text"]   # not for items
+    adv.reset()
+    assert adv.strong == []
+    plan = adv._user_content(make_state(level=1, game_time=0.0), None, [], plan=True)[-1]["text"]
+    assert "Also fill strong_augments" in plan
+    adv.advise(make_state(level=1, game_time=0.0), None, [], plan=True)  # or the game plan does
+    assert adv.strong

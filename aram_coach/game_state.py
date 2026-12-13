@@ -10,6 +10,17 @@ STAT_KEYS = [
     ("critChance", "crit"), ("abilityHaste", "AH"), ("lifeSteal", "lifesteal"),
     ("omnivamp", "omnivamp"), ("moveSpeed", "MS"),
 ]
+# The API gives these as a fraction (0.125 = 12.5% life steal): rounded to whole numbers
+# they would always read 0.
+PERCENT_STATS = {"lifeSteal", "omnivamp"}
+
+
+def _stat(key: str, label: str, value: float) -> str:
+    if key in ("attackSpeed", "critChance"):
+        return f"{label} {value:.2f}"
+    if key in PERCENT_STATS:
+        return f"{label} {value:.0%}"
+    return f"{label} {value:.0f}"
 
 
 @dataclass
@@ -54,9 +65,7 @@ class GameState:
 
     def summary(self) -> str:
         minutes, seconds = divmod(int(self.game_time), 60)
-        stats = ", ".join(f"{label} {self.stats[k]:.0f}" if k != "attackSpeed" and k != "critChance"
-                          else f"{label} {self.stats[k]:.2f}"
-                          for k, label in STAT_KEYS if k in self.stats)
+        stats = ", ".join(_stat(k, label, self.stats[k]) for k, label in STAT_KEYS if k in self.stats)
         status = "DEAD" if self.me.is_dead else "alive"
         if self.me.build_finished:
             full = " - INVENTORY FULL, all finished items"

@@ -35,6 +35,14 @@ The bottom line of the overlay always shows what the hotkeys do.
 The cards are listed in the same order as on your screen. **Green** = good pick,
 **yellow** = usable but probably reroll, **red** = definitely reroll. ★ = the best card.
 
+Each card is weighed against the **augment pool**, not only against the cards next to it:
+what a reroll (a random other augment of the same tier) and the later screens can bring.
+Once per game (with the game plan on the loading screen, or else with your first F7) Claude
+lists the augments that are strong for your champion in this game. Every F7 then gets that
+list per tier, with its share of the tier (e.g. "Gold: 8 of 99 strong for you"). A card
+that is fine but below the strong ones of a tier with plenty of them: reroll. A strong card
+stays green, whatever shows up next to it. The list is kept if you restart the coach mid-game.
+
 ```
 NEXT ITEMS
 1. Trinity Force  now: Sheen  first: Sheen procs with Spellblade Echo
@@ -98,7 +106,9 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
      own, so three quick rerolls in a row are all seen. Press F7 again to rate the new cards.
      Claude also reads the greyed-out reroll buttons on the screenshot. F7 right after a
      reroll first waits (at most 1.5 s) until that reroll has been checked, and F7 or F8
-     pressed while Claude is still busy runs right after, instead of being dropped;
+     pressed while Claude is still busy runs right after, instead of being dropped. If the
+     cards still look exactly like the ones Claude just rated (no reroll), F7 shows that
+     advice again without asking Claude;
    - click **inside a card** and the whole screen changes a lot, but not quite enough to be
      sure (a pick animation): that card was **probably picked** (overlay: ✓?). The coach saves
      the chat ("… has chosen X") and Claude confirms the pick with your next F7 or F8. If a
@@ -110,8 +120,11 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
 4. **Crit above 100%**: the game never reports more than 100% crit. The coach adds up the crit
    of your items (Riot's data) and of your augments itself, and tells Claude how much is
    wasted (e.g. It's Critical + three crit items = 150%), so it stops recommending crit.
-5. **F8** asks for items. If your items, your augments and the enemies' items haven't changed
-   since the last item advice, it shows that advice again without asking Claude. Claude also
+5. **F8** asks for items. Claude knows every recipe, components included (Steel Sigil =
+   Cloth Armor + Long Sword + Cloth Armor). If you have an augment that upgrades an item
+   (Upgrade Death's Dance), that item comes next in the advice until you own it. If your
+   items, your augments and the enemies' items haven't changed since the last item advice,
+   it shows that advice again without asking Claude. Claude also
    gets what you bought in the last 5 minutes and its own previous item advice, so it doesn't
    tell you to sell the item it just had you buy.
 6. If you pick an augment that grants a random other augment (e.g. a roll into a random

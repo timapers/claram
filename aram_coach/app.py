@@ -30,6 +30,9 @@ GAME_GONE_AFTER_S = 5.0
 AUGMENTS, ITEMS, PLAN = "augments", "items", "plan"
 PLAN_BEFORE_S = 60.0   # game plan only when the coach sees the game this early (loading screen)
 CHECKS_WAIT_S = 1.5    # F7 waits this long at most for click checks still running (a reroll)
+# F7 again on the screen Claude just rated: every card column changed less than this -> show
+# that advice again (a reroll changes a card by 0.07 or more, an untouched card gives 0.00).
+SAME_SCREEN_MAX = 0.03
 log = logging.getLogger("aram_coach")
 
 
@@ -195,10 +198,10 @@ class App:
 
     def _save_augments(self, state: game_state.GameState, force: bool = False) -> None:
         with self.track_lock:
-            saved = self.tracker.saved()
+            saved = {**self.tracker.saved(), "strong": list(self.advisor.strong)}
         if saved == self.saved_owned and not force:
             return
-        if saved != self.saved_owned:
+        if saved["owned"] != (self.saved_owned or {}).get("owned"):
             self.gamelog.event("augments_now", owned=saved["owned"])
         self.saved_owned = saved
         try:
@@ -237,7 +240,8 @@ class App:
             saved = load_saved_augments(SAVE_PATH, key, time.time() - state.game_time)
             if saved:
                 self.tracker.restore(saved)
-            self.saved_owned = self.tracker.saved()
+                self.advisor.set_strong(saved.get("strong") or [])
+            self.saved_owned = {**self.tracker.saved(), "strong": list(self.advisor.strong)}
             self.armed = False
             self.pending_clicks = []
             self.pending_chat = None
@@ -308,6 +312,14 @@ class App:
             self.post(self.overlay.show_advice, self.last_item_advice)
             self.post(self.overlay.set_status, "unchanged", "ok")
             return
+        if kind == AUGMENTS and not self.call_lock.locked():
+            same = self._same_cards_as_rated()
+            if same is not None:
+                log.info("Augment cards unchanged since the last rating: showing it again")
+                self.gamelog.event("advice_reused", request=kind)
+                self.post(self.overlay.show_advice, same)
+                self.post(self.overlay.set_status, "unchanged", "ok")
+                return
         if not self.call_lock.acquire(blocking=False):
             # Not dropped: e.g. F7 again right after a reroll must rate the new card.
             self.queued = kind
@@ -317,6 +329,27 @@ class App:
             return
         self.post(self.overlay.set_status, "thinking…", "busy")
         self.worker.submit(self._advise, state, kind)
+
+    def _same_cards_as_rated(self) -> Advice | None:
+        """The advice of the open choice screen if nothing changed since Claude read it: no
+        reroll seen, no click still being checked, and the cards look exactly the same.
+        None otherwise (then F7 asks Claude again)."""
+        with self.track_lock:
+            r = self.tracker.round
+            if (not self.tracker.is_open() or r is None or r.advice is None or r.changed
+                    or self.checks or self.armed):
+                return None
+            reference = r.reference
+        try:
+            now = capture.grab_center(self.cfg.monitor).thumb()
+        except Exception:
+            return None
+        with self.track_lock:
+            if self.tracker.round is not r or r.changed:
+                return None
+            changes = self.tracker.column_changes(reference, now)
+        log.info("F7 on a rated screen: change per card %s", [round(c, 2) for c in changes])
+        return r.advice if max(changes) < SAME_SCREEN_MAX else None
 
     def _run_queued(self) -> None:
         kind, self.queued = self.queued, None
@@ -339,6 +372,7 @@ class App:
 
     def _advise_now(self, state, kind: str) -> None:
         started = time.monotonic()
+        strong_before = list(self.advisor.strong)
         shot, screenshot = None, ""
         try:
             jpeg = None
@@ -385,6 +419,10 @@ class App:
                            rerolled=rerolled, with_chat=bool(chat),
                            question=self.advisor.last_request, answer=self.advisor.last_answer,
                            tokens=u)
+        if self.advisor.strong != strong_before:
+            # Asked once per game: what a reroll or a later screen can bring.
+            self.gamelog.event("augment_pool", strong=self.advisor.strong)
+            self._save_augments(self.state or state, force=True)
         gained = self._apply_chat(chat, advice.gained_augments) if chat else ""
         prefix = f"✓ {gained} · " if gained else ""
 
