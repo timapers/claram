@@ -169,9 +169,11 @@ worth less. Don't count on one specific later augment.
 augment from the augment list at the end that would be a strong ("good") pick for THIS \
 champion in THIS game (kit, likely build, enemies, allies), all tiers, exact names: \
 roughly the best tenth to fifth of each tier.
-- effect (per card): what the card does, taken from the card text, at most 20 words. \
-Always copy conditions and rewards exactly: which items to buy or own, what you get for \
-it (e.g. "Quest: own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's Witchcap").
+- effect (per card): an EMPTY string when the card is in the augment list at the end (its \
+exact text is known). Only for a card that is not in that list: what it does, taken from \
+the card text, at most 20 words. Always copy conditions and rewards exactly: which items \
+to buy or own, what you get for it (e.g. "Quest: own Rabadon's Deathcap and Zhonya's \
+Hourglass, get Wooglet's Witchcap").
 - reroll_used (per card): true if the reroll button just below that card is greyed out \
 (gray, dimmed: this card was already rerolled and cannot be rerolled again); false if the \
 button is gold/active. A card whose reroll is used can only be taken or left: rate it \
@@ -253,7 +255,10 @@ gives what the champion already has on its own is nearly worthless and gets "bad
 Examples: "abilities can crit" on Gangplank (Q and the barrels already crit; R is magic \
 damage with a low ratio), extra on-hit for a champion without auto attacks, or mana \
 effects for a champion without mana. Also check which part of the kit the effect really \
-hits (which damage type, which ratios).
+hits (which damage type, which ratios). It only counts as the same when it is about as big \
+and lasts about as long: compare the numbers. Untargetable only while dashing or rewinding \
+(e.g. Ekko's R, a fraction of a second) is NOT invulnerability for 2 seconds after it, so \
+"Can't Touch This" on Ekko adds a lot; one short shield is not a shield on every cast.
 - Make every augment concrete for THIS player: take its exact values from the augment list \
 at the end (LoL wiki; if the card on screen shows different numbers, the card is newer and \
 wins), the kit's exact ratios and the player's current stats (AD, AP, HP, attack speed, \
