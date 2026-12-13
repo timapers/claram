@@ -7,9 +7,13 @@ Per choice screen:
    grayscale images, no Claude call):
    - click inside a card that was on screen at that moment, and that card changed
      (the choice screen closes, or a next one appears) -> you picked that card;
+   - click on the reroll button under a card, and that card's column changed -> that card
+     was rerolled (the button you clicked decides which card, not which column changed most:
+     after a few quick rerolls several columns have changed at once);
    - every card column changed + click next to them -> you hid the screen (choice deferred);
-   - one column changed                             -> that card was rerolled;
+   - one column changed (and only that one), click elsewhere -> that card was rerolled;
    - (almost) nothing changed                       -> the click did nothing.
+   Every click is checked on its own: quick clicks right after each other are not skipped.
 3. While the screen is hidden we check on your next clicks whether it is open again
    (the same cards as before). Then the advice is shown again.
 """
@@ -29,10 +33,16 @@ REROLL = "reroll"
 # Thresholds (fraction of changed pixels per card column). Every click is logged with the
 # measured values, so these can be tuned after real games.
 CLOSED_MIN = 0.35        # every column changed at least this much -> screen closed
-REROLL_MIN = 0.12        # the changed column on a reroll (same frame: only icon/text change)
+# A reroll changes only the icon and text on the same frame: measured 0.07-0.17 in real
+# games, while a card that stayed gives 0.00.
+REROLL_BUTTON_MIN = 0.04  # after a click on that card's reroll button: clear evidence
+REROLL_MIN = 0.12        # fallback, click elsewhere: stricter (no hover glow taken for a reroll)
 OTHERS_MAX = 0.10        # the other columns stayed (almost) the same...
 OTHERS_RATIO = 3.0       # ...or changed at least 3x less than the rerolled card
 REOPEN_MAX = 0.25        # every column looks like the original again -> screen open again
+# The reroll buttons sit just below each card; the big hide button lower, in the middle.
+# Band below the cards that counts as a reroll button, as a share of the card height.
+REROLL_BAND = 0.17
 ROUND_TIMEOUT_S = 150.0  # open screen without a recognized pick: treated as deferred
 
 
@@ -63,6 +73,7 @@ class Round:
     advice: object = None
     hidden: bool = False
     rerolled: set[int] = field(default_factory=set)   # positions (from the left) already rerolled
+    changed: set[int] = field(default_factory=set)    # rerolled after Claude read the cards
     opened_at: float = field(default_factory=time.monotonic)
 
     def half_width(self) -> float:
@@ -131,7 +142,12 @@ class AugmentTracker:
         return False
 
     def record_pick(self, index: int) -> str:
+        """Notes the picked card. A card rerolled after Claude read it is a different card
+        than the name we have: noted as 'unknown' instead of a wrong augment."""
         assert self.round is not None
+        if index in self.round.changed:
+            self.record_unknown_pick()
+            return "unknown"
         card = self.round.cards[index]
         self.owned.append(card.name)
         if card.effect:
@@ -189,17 +205,34 @@ class AugmentTracker:
                 return i
         return None
 
+    def reroll_button_at(self, x: int, y: int) -> int | None:
+        """Index of the card whose reroll button you clicked (just below that card), or None."""
+        r = self.round
+        if r is None:
+            return None
+        fy = (y - r.shot_top) / r.shot_height
+        if not (r.bottom < fy <= r.bottom + REROLL_BAND * (r.bottom - r.top)):
+            return None
+        fx = (x - r.shot_left) / r.shot_width
+        for i in range(len(r.cards)):
+            left, right = self.card_box(i)
+            if left <= fx <= right:
+                return i
+        return None
+
+    def _column(self, i: int) -> tuple[float, float]:
+        """Horizontal measuring zone of card i: its middle (margin for inaccuracy)."""
+        c = self.round.cards[i]
+        left, right = self.card_box(i)
+        hw = min(c.x - left, right - c.x) * 0.7
+        return c.x - hw, c.x + hw
+
     def column_changes(self, before: Image.Image, after: Image.Image) -> list[float]:
         """Changed share per card, measured in the middle of each card (margin for inaccuracy)."""
         r = self.round
         assert r is not None
         y0, y1 = r.band()
-        out = []
-        for i, c in enumerate(r.cards):
-            left, right = self.card_box(i)
-            hw = min(c.x - left, right - c.x) * 0.7
-            out.append(changed_fraction(before, after, c.x - hw, c.x + hw, y0, y1))
-        return out
+        return [changed_fraction(before, after, *self._column(i), y0, y1) for i in range(len(r.cards))]
 
     def showing_cards(self, img: Image.Image) -> bool:
         """True if (most of) the cards of this screen are visible in img. Most, not all: the
@@ -209,10 +242,44 @@ class AugmentTracker:
         return changes[len(changes) // 2] <= REOPEN_MAX
 
     def note_reroll(self, card: int, now: Image.Image) -> None:
-        """A card was rerolled: remember it, and that the screen now looks like this."""
-        if self.round is not None:
-            self.round.rerolled.add(card)
-            self.round.reference = now
+        """A card was rerolled: remember it, and that this card now looks like this.
+
+        Only that card's column is copied into the reference: another card may have been
+        rerolled at the same moment and must still look 'changed' to its own check.
+        """
+        r = self.round
+        if r is None:
+            return
+        r.rerolled.add(card)
+        r.changed.add(card)
+        ref = r.reference.copy()
+        if now.size != ref.size:
+            now = now.resize(ref.size)
+        left, right = self.card_box(card)
+        w = ref.width
+        box = (max(0, int(w * left)), 0, min(w, int(w * right) + 1), ref.height)
+        ref.paste(now.crop(box), box[:2])
+        r.reference = ref
+
+    def classify_reroll(self, card: int, before: Image.Image | None, after: Image.Image) -> bool:
+        """After a click on the reroll button of this card: did this card change?
+
+        Compared with the image from just before the click and with the reference (the game
+        may already have reacted when the button went down). Only this card counts, so other
+        cards rerolled right before or after don't matter.
+        """
+        r = self.round
+        if r is None or card in r.rerolled:
+            return False
+        y0, y1 = r.band()
+        x0, x1 = self._column(card)
+        bases = ([before] if before is not None else []) + [r.reference]
+        changes = [changed_fraction(b, after, x0, x1, y0, y1) for b in bases]
+        all_cols = self.column_changes(r.reference, after)
+        self.last_changes = [round(c, 2) for c in changes] + [[round(c, 2) for c in all_cols]]
+        if min(all_cols) >= CLOSED_MIN:
+            return False  # the whole screen changed (closed): not a reroll
+        return max(changes) >= REROLL_BUTTON_MIN
 
     def classify(self, before: Image.Image | None, after: Image.Image,
                  clicked: int | None) -> tuple[str | None, int | None]:
@@ -244,14 +311,18 @@ class AugmentTracker:
         self.last_changes = log
         return None, None
 
-    @staticmethod
-    def _judge(changes: list[float]) -> tuple[str | None, int | None]:
-        """For a click next to the cards: the screen hidden, or a card rerolled."""
+    def _judge(self, changes: list[float]) -> tuple[str | None, int | None]:
+        """For a click next to the cards (not on a reroll button): the screen hidden, or, as
+        a fallback when the button was missed, a card rerolled. The fallback only counts one
+        card that changed while the others clearly did not, and never a card that was
+        already rerolled."""
         if min(changes) >= CLOSED_MIN:
             return HIDDEN, None
         j = max(range(len(changes)), key=lambda i: changes[i])
         others = max((c for i, c in enumerate(changes) if i != j), default=0.0)
-        if changes[j] >= REROLL_MIN and (others <= OTHERS_MAX or others * OTHERS_RATIO <= changes[j]):
+        already = self.round is not None and j in self.round.rerolled
+        if changes[j] >= REROLL_MIN and not already and (
+                others <= OTHERS_MAX or others * OTHERS_RATIO <= changes[j]):
             return REROLL, j
         return None, None
 

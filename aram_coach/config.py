@@ -16,6 +16,8 @@ class Config:
     claude_model: str = "sonnet"         # sonnet (lighter on your limits) or opus
     effort: str = "low"                  # low = fastest (default); medium/high = more thorough but slower
     claude_path: str = ""                # empty = find it automatically
+    game_plan: bool = True               # on the loading screen: skill order + opening items
+                                         # (one automatic request, also warms up the cache)
 
     # Game
     live_client_url: str = "https://127.0.0.1:2999"

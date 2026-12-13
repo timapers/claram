@@ -197,9 +197,19 @@ class Overlay:
                 if pick.reason:
                     parts.append((f"  {pick.reason}", "reason"))
                 lines.append(parts)
+        if advice.skill_order:
+            lines.append([("SKILLS", "head")])
+            order = advice.skill_order.split(" · ")[0]
+            # 'max Q > E > W · start Q, E, W · R at 6/11/16 · reason': the order stands out.
+            rest = advice.skill_order.split(" · ")[1:]
+            parts = [(order, "name")]
+            if rest:
+                parts.append(("  " + " · ".join(rest), "reason"))
+            lines.append(parts)
         if advice.items:
             late = advice.late_game or advice.items[0].name.lower() == "keep build"
-            lines.append([("BUILD SWAPS" if late else "NEXT ITEMS", "head")])
+            head = "BUILD SWAPS" if late else ("OPENING ITEMS" if advice.plan else "NEXT ITEMS")
+            lines.append([(head, "head")])
             for i, pick in enumerate(advice.items, start=1):  # number = build order
                 lines.append(self._item_line(i, pick))
         self._render(lines)

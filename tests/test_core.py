@@ -434,3 +434,90 @@ def test_buy_now_only_on_the_first_item():
     from aram_coach.overlay import Overlay
     line = Overlay._item_line(1, a.items[0])
     assert ("  now: Boots", "now") in line
+
+
+def test_reroll_button_below_each_card():
+    """Reroll buttons sit just below each card; the hide button lower in the middle."""
+    t, _ = make_tracker()                                               # cards 0.15-0.85 high
+    below = 50 + int(H * 0.90)                                          # just below the cards
+    assert t.reroll_button_at(100 + int(W * 0.30), below) == 0
+    assert t.reroll_button_at(100 + int(W * 0.70), below) == 2
+    assert t.reroll_button_at(100 + int(W * 0.30), 50 + H // 2) is None  # on the card itself
+    assert t.reroll_button_at(100 + int(W * 0.40), below) is None       # between two buttons
+    assert t.reroll_button_at(100 + int(W * 0.50), 50 + int(H * 0.99)) is None  # hide button
+
+
+def test_quick_rerolls_each_go_to_the_clicked_card():
+    """From a real game: three rerolls within a second. Each click is checked on its own,
+    and the card is the one whose button was clicked, not the column that changed most."""
+    t, shot = make_tracker()
+    before = shot.thumb()
+    two_new = thumb(screen([7, 8, 3]))             # cards 0 and 1 both new by the time we look
+    assert t.classify_reroll(0, before, two_new)
+    t.note_reroll(0, two_new)
+    # Card 1 changed too (its own click): still seen, although the reference was updated.
+    assert t.classify_reroll(1, before, two_new)
+    t.note_reroll(1, two_new)
+    assert t.round.rerolled == {0, 1}
+    assert not t.classify_reroll(1, before, two_new)                    # can't reroll twice
+    assert not t.classify_reroll(2, two_new, two_new)                   # card 2 did not change
+    # The old way (biggest change wins) would have called this "card 1"; now it is not
+    # attributed to a card that was already rerolled.
+    assert t.classify(before, two_new, None) == (None, None)
+    # A pick right after the rerolls still counts.
+    assert t.classify(two_new, thumb(_noise(99, (W, H))), 2) == (PICKED, 2)
+
+
+def test_reroll_button_click_on_closed_screen_is_not_a_reroll():
+    t, shot = make_tracker()
+    assert not t.classify_reroll(1, shot.thumb(), thumb(_noise(99, (W, H))))
+
+
+def test_greyed_reroll_buttons_from_screenshot():
+    adv = Advisor(Config(dry_run=True), [], "?")
+    assert "reroll_used" in SCHEMA["properties"]["augments"]["items"]["required"]
+    assert "greyed out" in adv.system
+
+
+def test_crit_above_the_cap_is_shown():
+    """From a real game: It's Critical + Soul Siphon with three crit items = 150%, while the
+    API showed 1.00. The question now says how much is wasted."""
+    from aram_coach.items import augment_crit
+    assert augment_crit("Grants 50% critical strike chance.") == 0.5
+    assert augment_crit("Heal for 12% of damage done by Critical Strikes. Gain 25% Crit chance.") == 0.25
+    assert augment_crit("Gain 1% crit chance per 10 AD") == 0.0
+    adv = Advisor(Config(dry_run=True), [], "?", augments={
+        "It's Critical": "Gold: Grants 50% critical strike chance.",
+        "Soul Siphon": "Gold: Heal for 12% of critical strike damage. Gain 25% crit chance."},
+        item_crit={"Yun Tal Wildarrows": 0.25, "Infinity Edge": 0.25, "Lord Dominik's Regards": 0.25})
+    state = make_state()
+    state.me.items = ["Yun Tal Wildarrows", "Berserker's Greaves", "Infinity Edge", "Lord Dominik's Regards"]
+    text = adv._user_content(state, None, ["It's Critical", "Soul Siphon (heal on crit)"])[-1]["text"]
+    assert "Crit: 150% in total" in text and "50% is WASTED" in text
+    state.me.items = ["Infinity Edge"]
+    assert "25% below the 100% cap" in adv.crit_text(state, ["It's Critical"])
+    assert adv.crit_text(state, []) == ""                               # 25% from items only: noise
+
+
+def test_game_plan_on_the_loading_screen():
+    adv = Advisor(Config(dry_run=True), [], "?")
+    state = make_state(level=1, game_time=0.0)
+    text = adv._user_content(state, None, [], plan=True)[-1]["text"]
+    assert "Request: GAME PLAN" in text and "loading screen" in text
+    a = adv.advise(state, None, [], plan=True)
+    assert a.plan and a.skill_order.startswith("max ") and a.items and not a.augments
+    # Other requests never carry a skill order, and the schema stays the same for every
+    # request (so the cached instructions are shared).
+    assert adv.advise(make_state(), None, []).skill_order == ""
+    assert "skill_order" in SCHEMA["required"]
+    assert adv._system_file(state).read_text("utf-8") == adv._system_file(make_state()).read_text("utf-8")
+
+
+def test_pick_of_a_card_rerolled_after_the_rating_is_unknown():
+    t, shot = make_tracker()
+    new = thumb(screen([1, 7, 3]))
+    t.note_reroll(1, new)
+    assert t.record_pick(1) == "unknown" and t.owned == ["unknown"]
+    t, shot = make_tracker()
+    t.note_reroll(1, thumb(screen([1, 7, 3])))
+    assert t.record_pick(0) == "A"                                      # an untouched card: fine

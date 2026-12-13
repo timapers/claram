@@ -134,3 +134,53 @@ def is_small(kinds: dict[str, bool], raw_item: dict) -> bool:
         return kinds[item_id]
     base = re.match(r"Item_(\d+)_Name", str(raw_item.get("rawDisplayName", "")))
     return bool(base and kinds.get(base.group(1), False))
+
+
+def item_crit(item_json: dict) -> dict[str, float]:
+    """Item name -> crit chance it gives (0.25 = 25%), only items that give crit.
+
+    The Live Client API never shows more than 100% crit, so the coach adds it up itself to
+    see crit that is wasted above the cap.
+    """
+    out: dict[str, float] = {}
+    for item_id, item in item_json.get("data", {}).items():
+        crit = float((item.get("stats") or {}).get("FlatCritChanceMod") or 0.0)
+        if crit > 0 and is_aram_id(item_id):
+            out[_clean(item.get("name", ""))] = crit
+    return out
+
+
+def load_item_crit(version: str) -> dict[str, float]:
+    """item_crit() for this patch (cached). Empty if the internet and the cache fail."""
+    cache_file = CACHE_DIR / f"item-crit-{version}.json"
+    if cache_file.exists():
+        return json.loads(cache_file.read_text("utf-8"))
+    try:
+        crit = item_crit(_get_json(f"{DDRAGON}/cdn/{version}/data/en_US/item.json"))
+    except Exception:
+        cached = sorted(CACHE_DIR.glob("item-crit-*.json"))
+        return json.loads(cached[-1].read_text("utf-8")) if cached else {}
+    CACHE_DIR.mkdir(exist_ok=True)
+    cache_file.write_text(json.dumps(crit), encoding="utf-8")
+    return crit
+
+
+_AUGMENT_CRIT = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*(?:bonus\s+)?crit(?:ical(?:\s+strike)?)?\s+chance",
+                           re.IGNORECASE)
+
+
+def augment_crit(text: str) -> float:
+    """Flat crit chance an augment text grants ('Gain 50% critical strike chance' -> 0.5).
+
+    Conditional crit ('per', 'for each', 'converts', 'up to') is not counted: only a plain
+    flat bonus, which is what goes to waste above 100%.
+    """
+    total = 0.0
+    for m in _AUGMENT_CRIT.finditer(text or ""):
+        before = text[max(0, m.start() - 14):m.start()].lower()
+        after = text[m.end():m.end() + 14].lower()
+        if any(w in before for w in ("up to", "convert", "into")) or any(
+                w in after for w in (" per ", " for each", " for every", " while", " during", " after")):
+            continue
+        total += float(m.group(1)) / 100
+    return total

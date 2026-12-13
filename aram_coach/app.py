@@ -20,14 +20,15 @@ from .champions import Champions
 from .config import ROOT, Config, load_config
 from .gamelog import GameLog
 from .hotkeys import check_bindings, start_hotkeys, start_mouse_watch
-from .items import is_small, load_aram_items, load_item_kinds
+from .items import is_small, load_aram_items, load_item_crit, load_item_kinds
 from .live_client import LiveClient
 from .overlay import Overlay, make_dpi_aware
 
 LOG_DIR = ROOT / "logs"
 SAVE_PATH = LOG_DIR / "current_game.json"   # your augments, kept across a restart of the coach
 GAME_GONE_AFTER_S = 5.0
-AUGMENTS, ITEMS = "augments", "items"
+AUGMENTS, ITEMS, PLAN = "augments", "items", "plan"
+PLAN_BEFORE_S = 60.0   # game plan only when the coach sees the game this early (loading screen)
 log = logging.getLogger("aram_coach")
 
 
@@ -69,8 +70,8 @@ class App:
         self.track_lock = threading.RLock()
         self.armed = False                 # screenshot taken, advice still on its way
         self.click_before = None           # image at the moment you pressed the mouse button
-        self.pending_click = None          # click while waiting for advice: (x, y, image)
-        self.resolving = False
+        self.pending_clicks: list = []     # clicks while waiting for advice: (x, y, image)
+        self.checking_reopen = False       # checking whether a hidden choice screen is open again
         self.last_reopen_check = 0.0
         self.pending_chat: tuple[bytes, str] | None = None  # chat after a random augment
 
@@ -84,7 +85,7 @@ class App:
         self.champions = Champions(patch)
         augments = wiki.mayhem_augments(patch)
         log.info("%d augments with exact values from the LoL wiki", len(augments))
-        self.advisor = Advisor(cfg, items, patch, self.champions, augments)
+        self.advisor = Advisor(cfg, items, patch, self.champions, augments, load_item_crit(patch))
 
         make_dpi_aware()
         self.overlay = Overlay(cfg)
@@ -215,6 +216,7 @@ class App:
             self.gamelog.end()
         self.in_game = True
         self.game_key = key
+        self.state = state  # already now: the game plan below must not see the previous game
         self.logged = None
         self.last_game_time = state.game_time
         self.was_dead = False
@@ -227,7 +229,7 @@ class App:
                 self.tracker.restore(saved)
             self.saved_owned = self.tracker.saved()
             self.armed = False
-            self.pending_click = None
+            self.pending_clicks = []
             self.pending_chat = None
         self.game_folder = self.gamelog.start(data, state.me.champion,
                                               saved.get("folder") if saved else None,
@@ -250,6 +252,8 @@ class App:
             self.post(self.overlay.set_status, "ready", "ok")
         champs = [state.me.champion, *[p.champion for p in state.allies + state.enemies]]
         threading.Thread(target=self.champions.prefetch, args=(champs,), daemon=True).start()
+        if self.cfg.game_plan and not saved and state.game_time < PLAN_BEFORE_S:
+            self._start_plan(state)
         # The raw data is in the game log (start.json): see whether Riot ever adds augments.
         fields = game_state.find_augment_fields(data)
         if fields:
@@ -268,6 +272,18 @@ class App:
         self.post(self.overlay.clear)
         self.post(self.overlay.set_title, None)
         self.post(self.overlay.set_status, "waiting for game")
+
+    # -- game plan (once, on the loading screen) --------------------------------
+    def _start_plan(self, state: game_state.GameState) -> None:
+        """Skill order and opening items while the game loads. The same fixed instructions,
+        item list and kits go along as with every request, so Claude caches them now and the
+        first augment rating at level 3 doesn't have to wait for that."""
+        if not self.call_lock.acquire(blocking=False):
+            return
+        log.info("Loading screen: asking for the game plan")
+        self.gamelog.event("hotkey", request=PLAN, automatic=True)
+        self.post(self.overlay.set_status, "game plan…", "busy")
+        self.worker.submit(self._advise, state, PLAN)
 
     # -- advice (only on a hotkey) --------------------------------------------
     def request(self, kind: str) -> None:
@@ -298,7 +314,7 @@ class App:
             if kind == AUGMENTS:
                 shot = capture.grab_center(self.cfg.monitor)
                 with self.track_lock:
-                    self.armed, self.pending_click = True, None
+                    self.armed, self.pending_clicks = True, []
                 jpeg = shot.jpeg()
                 screenshot = self.gamelog.image("shot", jpeg) if self.cfg.save_screenshots else ""
             with self.track_lock:
@@ -307,7 +323,8 @@ class App:
                 chat, self.pending_chat = self.pending_chat, None
             # Fresh state right before the request (items/gold may have changed).
             advice: Advice = self.advisor.advise(self.state or state, jpeg,
-                                                 self.tracker.owned_for_advice(), rerolled, chat)
+                                                 self.tracker.owned_for_advice(), rerolled, chat,
+                                                 plan=kind == PLAN)
         except AdviceError as e:
             log.warning("Advice failed: %s", e)
             self.gamelog.event("advice_failed", request=kind, error=str(e),
@@ -337,11 +354,13 @@ class App:
         gained = self._apply_gained(chat[1], advice.gained_augment.strip()) if chat else ""
         prefix = f"✓ {gained} · " if gained else ""
 
-        if kind == ITEMS:
+        if kind in (ITEMS, PLAN):
+            # F8 shows the game plan again as long as your items haven't changed.
             self.last_item_key = self._item_key(self.state or state)
             self.last_item_advice = advice
             self.post(self.overlay.show_advice, advice)
-            self.post(self.overlay.set_status, f"{prefix}{took:.0f}s", "ok")
+            self.post(self.overlay.set_status,
+                      f"game plan · {took:.0f}s" if kind == PLAN else f"{prefix}{took:.0f}s", "ok")
             return
 
         if not advice.cards_visible or not advice.augments:
@@ -390,30 +409,52 @@ class App:
                 level = r.level
             self.tracker.open_round(level, cards, shot, advice.cards_top, advice.cards_bottom, advice)
             if self.tracker.round is not None:
-                self.tracker.round.rerolled = rerolled
-            click, self.pending_click = self.pending_click, None
+                # What the screenshot shows (greyed-out reroll buttons) plus what we saw happen.
+                by_x = sorted(advice.augments, key=lambda p: p.x)
+                seen_used = {i for i, p in enumerate(by_x) if p.reroll_used}
+                self.tracker.round.rerolled = rerolled | seen_used
+            clicks, self.pending_clicks = self.pending_clicks, []
         now = capture.grab_center(self.cfg.monitor).thumb()
+        result, card, checked = None, None, []
         with self.track_lock:
             if not self.tracker.is_open():
                 return None
-            idx = self.tracker.card_at(click[0], click[1]) if click else None
-            result, card = self.tracker.classify(None, now, idx)
-            log.info("Check after thinking: change per card %s -> %s",
-                     self.tracker.last_changes, result or "screen unchanged")
+            # Every click made while Claude was thinking, in order (e.g. two quick rerolls).
+            for x, y, _ in clicks:
+                button = self.tracker.reroll_button_at(x, y)
+                idx = None if button is not None else self.tracker.card_at(x, y)
+                if button is not None:
+                    if self.tracker.classify_reroll(button, None, now):
+                        self.tracker.note_reroll(button, now)
+                        result, card = REROLL, button
+                    checked.append({"click": [x, y], "reroll_button": button,
+                                    "changes": self.tracker.last_changes,
+                                    "rerolled": button in self.tracker.round.rerolled})
+                    continue
+                res, c = self.tracker.classify(None, now, idx)
+                checked.append({"click": [x, y], "card": idx, "changes": self.tracker.last_changes,
+                                "result": res})
+                if res in (PICKED, HIDDEN):
+                    result, card = res, c
+                    break
+                if res == REROLL:
+                    self.tracker.note_reroll(c, now)
+                    result, card = res, c
+            if not clicks:
+                result, card = self.tracker.classify(None, now, None)
+                checked.append({"click": None, "changes": self.tracker.last_changes, "result": result})
+            log.info("Check after thinking: %s -> %s", checked, result or "screen unchanged")
             self.gamelog.event("choice_screen", cards=[
                 {"name": c.name, "x": c.x, "left": c.left, "right": c.right}
                 for c in self.tracker.round.cards],
                 top=self.tracker.round.top, bottom=self.tracker.round.bottom,
-                click_while_thinking=list(click[:2]) if click else None, card_clicked=idx,
-                changes=self.tracker.last_changes, result=result)
-        with self.track_lock:
-            if not self.tracker.is_open():
-                return None
+                clicks_while_thinking=checked, result=result,
+                rerolled=sorted(self.tracker.round.rerolled))
             if result == PICKED:
                 self._announce_pick(self.tracker.record_pick(card))
             elif result == HIDDEN:
                 self._announce_hidden()
-            elif result == REROLL:
+            elif result == REROLL and not clicks:
                 self.tracker.note_reroll(card, now)
         return result
 
@@ -423,7 +464,7 @@ class App:
     def _mouse_down(self, x: int, y: int) -> None:
         self.click_before = None
         hidden = self.tracker.is_hidden()
-        if hidden and (self.resolving or time.monotonic() - self.last_reopen_check < 1.0):
+        if hidden and (self.checking_reopen or time.monotonic() - self.last_reopen_check < 1.0):
             return  # don't grab an image on every click while the choice is hidden
         if self.armed or self.tracker.is_open() or hidden:
             try:
@@ -435,12 +476,10 @@ class App:
         before, self.click_before = self.click_before, None
         with self.track_lock:
             if self.armed and not self.tracker.is_open():
-                self.pending_click = (x, y, before)
-                return
-            if self.resolving:
+                self.pending_clicks.append((x, y, before))  # all of them, checked after thinking
                 return
             if self.tracker.is_hidden():
-                if before is None:
+                if before is None or self.checking_reopen:
                     return
                 self.last_reopen_check = time.monotonic()
                 if self.tracker.looks_open_again(before):
@@ -449,17 +488,27 @@ class App:
                     self.tracker.reopen()
                     log.info("Click on reopened augment choice %s", self.tracker.last_changes)
                     self.gamelog.event("choice_reopened", changes=self.tracker.last_changes)
-                    self.resolving = True
-                    target, args = self._resolve_click, (self._card_clicked(x, y), before)
+                    target, args = self._click_target(x, y, before)
                 else:
-                    self.resolving = True
+                    self.checking_reopen = True
                     target, args = self._check_reopened, ()
             elif self.tracker.is_open():
-                self.resolving = True
-                target, args = self._resolve_click, (self._card_clicked(x, y), before)
+                # Every click gets its own check, also while an earlier one is still being
+                # checked (quick rerolls right after each other, or a pick right after a reroll).
+                target, args = self._click_target(x, y, before)
             else:
                 return
         threading.Thread(target=target, args=args, daemon=True).start()
+
+    def _click_target(self, x: int, y: int, before):
+        """The check for this click: a reroll button, or a card / somewhere else."""
+        button = self.tracker.reroll_button_at(x, y)
+        if button is not None:
+            self.gamelog.event("click", x=x, y=y, card=None, reroll_button=button,
+                               name=self.tracker.round.cards[button].name)
+            log.info("Click at %d,%d: reroll button of card %d", x, y, button + 1)
+            return self._resolve_reroll, (button, before)
+        return self._resolve_click, (self._card_clicked(x, y), before)
 
     def _card_clicked(self, x: int, y: int) -> int | None:
         idx = self.tracker.card_at(x, y)
@@ -470,13 +519,39 @@ class App:
                  else "not on a card")
         return idx
 
+    def _resolve_reroll(self, card: int, before) -> None:
+        """A click on the reroll button of this card: check whether that card changed."""
+        try:
+            for delay in (0.6, 0.6, 0.9):  # the new card flips in: look up to 3 times
+                time.sleep(delay)
+                after = capture.grab_center(self.cfg.monitor).thumb()
+                with self.track_lock:
+                    if not self.tracker.is_open() or card in self.tracker.round.rerolled:
+                        return
+                    ok = self.tracker.classify_reroll(card, before, after)
+                    self.gamelog.event("click_result", reroll_button=card, after_s=delay,
+                                       changes=self.tracker.last_changes,
+                                       result=REROLL if ok else None)
+                    if ok:
+                        self.tracker.note_reroll(card, after)
+                        n = len(self.tracker.round.rerolled)
+                if ok:
+                    log.info("Card %d rerolled", card + 1)
+                    self.gamelog.event("reroll", card=card)
+                    self.post(self.overlay.set_status,
+                              f"{n} rerolled · {self.cfg.hotkey_augments} to rate again", "busy")
+                    return
+        except Exception:
+            log.exception("Error while recognizing your reroll")
+
     def _resolve_click(self, idx: int | None, before) -> None:
         try:
-            result, card = None, None
+            result, card, name = None, None, None
             for delay in (0.8, 0.9, 1.2):  # animations (e.g. a card flipping): look up to 3 times
                 time.sleep(delay)
                 after = capture.grab_center(self.cfg.monitor).thumb()
                 with self.track_lock:
+                    # Another click (checked at the same time) may have closed the screen.
                     if not self.tracker.is_open():
                         return
                     result, card = self.tracker.classify(before, after, idx)
@@ -485,27 +560,25 @@ class App:
                              self.tracker.last_changes, result or "nothing")
                     self.gamelog.event("click_result", card=idx, after_s=delay,
                                        changes=self.tracker.last_changes, result=result)
+                    # Act on the result while still holding the lock: no other click in between.
+                    if result == PICKED:
+                        name = self.tracker.record_pick(card)
+                    elif result == HIDDEN:
+                        self._announce_hidden()
+                    elif result == REROLL:
+                        self.tracker.note_reroll(card, after)
                 if result:
                     break
             if result == PICKED:
-                with self.track_lock:
-                    name = self.tracker.record_pick(card)
                 self._announce_pick(name)
                 self._after_pick()
-            elif result == HIDDEN:
-                with self.track_lock:
-                    self._announce_hidden()
             elif result == REROLL:
-                with self.track_lock:
-                    self.tracker.note_reroll(card, after)
                 log.info("Card %d rerolled", card + 1)
                 self.gamelog.event("reroll", card=card)
                 self.post(self.overlay.set_status,
                           f"card {card + 1} rerolled · {self.cfg.hotkey_augments} to rate again", "busy")
         except Exception:
             log.exception("Error while recognizing your click")
-        finally:
-            self.resolving = False
 
     def _check_reopened(self) -> None:
         try:
@@ -527,7 +600,7 @@ class App:
         except Exception:
             log.exception("Error while checking the choice screen")
         finally:
-            self.resolving = False
+            self.checking_reopen = False
 
     def _after_pick(self) -> None:
         """After a random augment (e.g. a roll into a random Prismatic) the game reports in the
@@ -563,6 +636,10 @@ class App:
     def _announce_pick(self, name: str | None) -> None:
         log.info("Augment picked: %s (all: %s)", name or "unknown", self.tracker.owned_text())
         self.gamelog.event("pick", name=name, augments=self.tracker.owned)
+        if name == "unknown":  # a card rerolled after the rating: we don't know its name
+            self.post(self.overlay.set_status,
+                      f"picked a rerolled card · {self.cfg.hotkey_augments} after rerolling", "muted")
+            return
         self.post(self.overlay.set_status,
                   f"✓ {name or 'picked'} · {self.cfg.hotkey_items} for items", "ok")
 

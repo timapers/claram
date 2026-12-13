@@ -4,7 +4,22 @@ A small overlay for **ARAM: Mayhem**. Press a key and it rates the augment cards
 or tells you which items to build next. The advice takes your champion, your build, your
 augments, your allies and the enemies into account.
 
-The coach **never thinks on its own**: Claude is only asked when you press **F7** or **F8**.
+Claude is only asked when you press **F7** or **F8**, plus **once on the loading screen** for
+your game plan (skill order and opening items). Turn that off with `"game_plan": false`.
+
+```
+✻ CLARAM · ZERI                                  game plan · 6s
+SKILLS
+max Q > E > W  start Q, E, W · R at 6/11/16 · Q is your poke vs 4 ranged
+OPENING ITEMS
+1. Yun Tal Wildarrows  now: B. F. Sword  crit and attack speed for Q
+2. Berserker's Greaves  faster Q, more kiting
+3. Infinity Edge  crit spike; all enemies squishy
+4. Maw of Malmortius  vs Xerath and Ezreal poke
+```
+
+That loading-screen request also sends the fixed instructions, item list and kits once, so
+Claude has them cached before the first augment screen and your first F7 answers faster.
 
 ```
 ✻ CLARAM · EZREAL                                    4s
@@ -78,15 +93,22 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
      picked;
    - click **next to the cards** (e.g. hide) and the screen closes: choice **deferred**.
      Reopen it later and the same advice shows again;
-   - **one card** changed: that was a **reroll**. Press F7 again to rate the new card.
-   If it can't tell, the augment is noted as "unknown".
-4. **F8** asks for items. If your items, your augments and the enemies' items haven't changed
+   - click on the **reroll button** under a card and that card changes: that card was
+     **rerolled**. The button you clicked decides which card; every click is checked on its
+     own, so three quick rerolls in a row are all seen. Press F7 again to rate the new cards.
+     Claude also reads the greyed-out reroll buttons on the screenshot.
+   If it can't tell, the augment is noted as "unknown". The same goes for picking a card you
+   rerolled after the last F7: the coach doesn't know its name, so press F7 after rerolling.
+4. **Crit above 100%**: the game never reports more than 100% crit. The coach adds up the crit
+   of your items (Riot's data) and of your augments itself, and tells Claude how much is
+   wasted (e.g. It's Critical + three crit items = 150%), so it stops recommending crit.
+5. **F8** asks for items. If your items, your augments and the enemies' items haven't changed
    since the last item advice, it shows that advice again without asking Claude.
-5. If you pick an augment that grants a random other augment (e.g. a roll into a random
+6. If you pick an augment that grants a random other augment (e.g. a roll into a random
    Prismatic), the coach saves a screenshot of the chat at the bottom left. With your next F7
    or F8, Claude reads which augment you got (e.g. "Dual Wield") and uses it from then on.
    Keep the chat in its default bottom-left spot for this.
-6. After you respawn the overlay shrinks to one line with your next item.
+7. After you respawn the overlay shrinks to one line with your next item.
 
 ## Installation (Windows)
 1. Install **Python 3.11 or newer** from python.org (tick *Add python.exe to PATH*).
@@ -112,6 +134,7 @@ Update later with `git pull`.
 | `overlay_width`, `font_size`, `overlay_opacity` | Size and transparency |
 | `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |
 | `effort` | `low` = fastest (default), `medium`/`high` = more thorough but slower |
+| `game_plan` | `true` (default): skill order and opening items on the loading screen; `false` = only on F7/F8 |
 | `hotkey_augments`, `hotkey_items`, `hotkey_toggle` | F1 to F24 |
 | `save_screenshots` | Keep the screenshots Claude read in the game log (useful when something goes wrong) |
 | `dry_run` | Test without Claude: fake advice |
@@ -139,8 +162,8 @@ shared with the Claude app. You can see your usage on claude.ai under Settings �
   are in one system prompt that stays the same for the whole game. Claude Code caches it, so
   each request only adds about 2,500 new tokens (game state + screenshot), plus about 500
   tokens of answer.
-- Only your own key presses cost anything: typically 4–6 augment ratings and a few item
-  requests per game.
+- Only your own key presses cost anything, plus the one game plan on the loading screen:
+  typically 4–6 augment ratings and a few item requests per game.
 - Default `sonnet` on `low` (about 3.5 s per answer). More thorough? Set `"effort": "medium"`
   (about 5.5 s).
 - When your limit is reached, the overlay shows "subscription usage limit reached".
@@ -166,7 +189,8 @@ shared with the Claude app. You can see your usage on claude.ai under Settings �
   without registering it with Riot first.
 
 ## Known limitations
-- The click recognition uses thresholds that haven't been tuned in real games yet. Every
+- The click recognition thresholds are tuned on one real game so far (rerolls change a card
+  by 7–17%, an untouched card by 0%). Every
   click is logged in `logs/aram_coach.log` as `Click on card 2: change per card [...] -> picked`.
   Share those lines if it goes wrong, so the thresholds can be adjusted.
 - If a pick isn't recognized it's noted as "unknown". Press F7 while the cards are open to

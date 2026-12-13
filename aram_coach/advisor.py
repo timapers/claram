@@ -17,7 +17,7 @@ from pathlib import Path
 from pydantic import BaseModel, PrivateAttr
 
 from .champions import Champions
-from .items import COMPONENT, item_names
+from .items import COMPONENT, augment_crit, item_names
 from .config import Config
 from .game_state import GameState
 
@@ -44,6 +44,7 @@ class AugmentPick(Pick):
     rating: str = "ok"     # good / ok / bad
     random_augment: bool = False  # grants a random other augment (result shows in the chat)
     effect: str = ""              # short summary of the card text, with its conditions
+    reroll_used: bool = False  # the screenshot shows this card's reroll button greyed out
     rerolled: bool = False  # this card was already rerolled (cannot be rerolled again)
 
 
@@ -54,11 +55,17 @@ class Advice(BaseModel):
     augments: list[AugmentPick]
     items: list[ItemPick]
     gained_augment: str = ""  # augment the chat reports after a random augment
+    skill_order: str = ""     # game plan only: which abilities to max, first points
     _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
+    _plan: bool = PrivateAttr(default=False)       # the game plan from the loading screen
 
     @property
     def late_game(self) -> bool:
         return self._late_game
+
+    @property
+    def plan(self) -> bool:
+        return self._plan
 
 
 class AdviceError(Exception):
@@ -80,8 +87,10 @@ SCHEMA = {
                                "left": {"type": "number"}, "right": {"type": "number"},
                                "rating": {"type": "string", "enum": list(RATINGS)},
                                "random_augment": {"type": "boolean"},
-                               "effect": {"type": "string"}},
-                "required": ["name", "reason", "x", "left", "right", "rating", "random_augment", "effect"],
+                               "effect": {"type": "string"},
+                               "reroll_used": {"type": "boolean"}},
+                "required": ["name", "reason", "x", "left", "right", "rating", "random_augment",
+                             "effect", "reroll_used"],
                 "additionalProperties": False,
             },
         },
@@ -96,8 +105,10 @@ SCHEMA = {
             },
         },
         "gained_augment": {"type": "string"},
+        "skill_order": {"type": "string"},
     },
-    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augment"],
+    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augment",
+                 "skill_order"],
     "additionalProperties": False,
 }
 
@@ -117,7 +128,9 @@ and items have to be sold to buy better ones (selling returns part of the price)
 
 You get the game state (your champion, stats, items and slots, allies, enemies with their \
 items and KDA). The player asks either to rate the augment cards (with a screenshot of the \
-middle of the screen) or for the next items (no screenshot).
+middle of the screen) or for the next items (no screenshot). On the loading screen the \
+coach asks once for a GAME PLAN: the skill order and the opening items, so the player \
+knows the plan before the game starts.
 
 What you return
 - cards_visible: true only if the screenshot clearly shows augment cards to choose from.
@@ -139,6 +152,10 @@ Line (Hacked Rerolls) a rerolled card goes up a tier: be stricter then.
 - effect (per card): what the card does, taken from the card text, at most 20 words. \
 Always copy conditions and rewards exactly: which items to buy or own, what you get for \
 it (e.g. "Quest: own Rabadon's Deathcap and Zhonya's Hourglass, get Wooglet's Witchcap").
+- reroll_used (per card): true if the reroll button just below that card is greyed out \
+(gray, dimmed: this card was already rerolled and cannot be rerolled again); false if the \
+button is gold/active. A card whose reroll is used can only be taken or left: rate it \
+against the other cards, not against "a random reroll".
 - random_augment (per card): true if the card grants a random other augment (e.g. a \
 "roll" into a random Prismatic, or a transmute). The game then reports in the chat which \
 augment the player got. Otherwise false.
@@ -178,6 +195,13 @@ allies (what they already cover: anti-heal, armor shred, frontline, peel). Retur
 with sell = the current item it replaces: the weakest item for this matchup, not just the \
 cheapest. Fewer than 3 is fine. If the build is already right, return a single entry with \
 name "Keep build", sell empty, and the reason.
+- skill_order: only for the GAME PLAN request, otherwise an empty string. Which basic \
+ability to max first, second and third, for THIS champion in THIS matchup (use the kit's \
+ratios and cooldowns per rank, and the augment-free core build), plus the first points: \
+ARAM: Mayhem starts at level 3, so name the three points to put in right away. R whenever \
+it can be leveled, unless the kit says otherwise. Format, at most 14 words: \
+"max Q > E > W · start Q, E, W · R at 6/11/16", optionally one short reason after " · " \
+(e.g. "Q is your poke vs 4 ranged").
 - reason for augments: English, at most 6 words, concrete (e.g. "sustain vs 3 assassins", \
 "synergy with your on-hit").
 - reason for items: English, at most 10 words: why, or in which situation (e.g. "first: \
@@ -213,6 +237,11 @@ Say in the reason that it's for the quest and what it gives. When rating such an
 consider how well those items suit the champion.
 - Augments that are strong together (a set, or effects that amplify each other) may weigh \
 heavily.
+- Crit chance caps at 100%. The stats in the game state never show more than 1.00, so when \
+a "Crit:" line is given, use that real total (items + augments). Crit above 100% is wasted: \
+don't recommend items for their crit then (crit items still worth it for other stats, e.g. \
+Infinity Edge's crit damage, are fine), suggest swapping an item bought mostly for crit, \
+and count a crit-granting augment's crit as worth nothing.
 """
 
 
@@ -281,8 +310,9 @@ def _image(jpeg: bytes) -> dict:
 
 class Advisor:
     def __init__(self, cfg: Config, items: list[str], patch: str, champions: Champions | None = None,
-                 augments: dict[str, str] | None = None):
+                 augments: dict[str, str] | None = None, item_crit: dict[str, float] | None = None):
         self.cfg = cfg
+        self.item_crit = item_crit or {}  # item name -> crit chance (0.25 = 25%)
         self.system = _build_system(items, patch, augments)
         self.book = AugmentBook(augments)
         self.allowed = item_names(items)  # empty = no list (offline): don't filter
@@ -326,16 +356,52 @@ class Advisor:
             lines.append(f"- {name}" + (f" | exact: {exact}" if exact else ""))
         return "\n".join(lines)
 
+    def crit_text(self, state: GameState, owned: list[str] | None) -> str:
+        """The real crit total (the API caps it at 100%), when it matters: an augment gives
+        crit, or the items alone get near the cap. Empty otherwise."""
+        items = [(n, self.item_crit[n]) for n in state.me.items if self.item_crit.get(n)]
+        augs = []
+        for entry in owned or []:
+            name = re.sub(r"\s*\(.*\)$", "", entry).strip()
+            found = self.book.find(entry)
+            text = self.book.augments[found] if found else entry[len(name):]
+            crit = augment_crit(text)
+            if crit:
+                augs.append((name, crit))
+        total = sum(c for _, c in items) + sum(c for _, c in augs)
+        if not total or (not augs and total < 0.75):
+            return ""
+        parts = ", ".join(f"{n} {c:.0%}" for n, c in items + augs)
+        if total > 1.0 + 1e-6:
+            verdict = (f"the cap is 100%, so {total - 1:.0%} is WASTED: more crit adds nothing, "
+                       "and an item bought mostly for crit can be swapped")
+        elif total >= 1.0 - 1e-6:
+            verdict = "exactly at the 100% cap: more crit adds nothing"
+        else:
+            verdict = f"{1 - total:.0%} below the 100% cap: only that much more crit is useful"
+        return f"Crit: {total:.0%} in total ({parts}); {verdict}."
+
     def _user_content(self, state: GameState, screenshot: bytes | None,
                       owned: list[str] | None = None,
                       rerolled: list[int] | None = None,
-                      chat: tuple[bytes, str] | None = None) -> list[dict]:
+                      chat: tuple[bytes, str] | None = None,
+                      plan: bool = False) -> list[dict]:
         parts = [f"Game state:\n{state.summary()}", self._owned_text(owned)]
+        crit = self.crit_text(state, owned)
+        if crit:
+            parts.append(crit)
         if screenshot and rerolled:
             pos = ", ".join(_ordinal(i + 1) for i in sorted(rerolled))
-            parts.append(f"Already rerolled on this screen (cannot be rerolled again): "
-                         f"the {pos} card from the left.")
-        if screenshot:
+            parts.append(f"Seen being rerolled on this screen (cannot be rerolled again): "
+                         f"the {pos} card from the left. The greyed-out buttons on the "
+                         "screenshot count too.")
+        if plan:
+            parts.append("Request: GAME PLAN (loading screen: stats, gold and levels are not loaded "
+                         "yet, ignore those numbers). Give skill_order, and in items the opening "
+                         "build for this matchup: up to 4 items in buy order (boots per the boots "
+                         "rule), with buy_now on the first = what to buy first with the starting "
+                         "gold. augments empty.")
+        elif screenshot:
             parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
                          "Leave items EMPTY. If no cards are visible, set cards_visible to false.")
         elif state.me.build_finished:
@@ -367,12 +433,15 @@ class Advisor:
 
     def advise(self, state: GameState, screenshot: bytes | None,
                owned: list[str] | None = None, rerolled: list[int] | None = None,
-               chat: tuple[bytes, str] | None = None) -> Advice:
-        """With a screenshot: rate the augment cards. Without: the next items."""
-        content = self._user_content(state, screenshot, owned, rerolled, chat)
+               chat: tuple[bytes, str] | None = None, plan: bool = False) -> Advice:
+        """With a screenshot: rate the augment cards. Without: the next items. plan: the game
+        plan on the loading screen (skill order + opening items)."""
+        content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat, plan)
         self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
         if self.cfg.dry_run:
-            advice = _fake_advice(state, screenshot is not None)
+            advice = _fake_advice(state, screenshot is not None and not plan)
+            if plan:
+                advice.skill_order = "max Q > E > W · start Q, E, W · R at 6/11/16"
             if chat:
                 advice.gained_augment = "Testprismatic"
         else:
@@ -385,17 +454,22 @@ class Advisor:
         # Mark cards that were already rerolled (position = order from the left).
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
-            advice.augments[i].rerolled = bool(rerolled and pos in rerolled)
-        if screenshot:
+            pick = advice.augments[i]
+            pick.rerolled = bool(rerolled and pos in rerolled) or pick.reroll_used
+        if screenshot and not plan:
             advice.items = []
-        advice._late_game = screenshot is None and state.me.build_finished
+        advice._plan = plan
+        if not plan:
+            advice.skill_order = ""
+        advice.skill_order = advice.skill_order.strip()
+        advice._late_game = screenshot is None and not plan and state.me.build_finished
         if self.allowed:
             dropped = [p.name for p in advice.items
                        if p.name.lower() != "keep build" and p.name.lower() not in self.allowed]
             if dropped:
                 log.warning("Advice named items that don't exist on ARAM, left out: %s", dropped)
                 advice.items = [p for p in advice.items if p.name not in dropped]
-        advice.items = advice.items[:3]
+        advice.items = advice.items[:4 if plan else 3]
         for i, pick in enumerate(advice.items):
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
                 pick.sell = ""
