@@ -341,6 +341,10 @@ class AugmentTracker:
             self.last_changes = [round(c, 2) for c in changes] + ([] if seen else ["not on screen"])
             if seen and changes[clicked] >= CLOSED_MIN:
                 return PICKED, clicked
+            # The picked card lingers during the pick animation, so its own column can change
+            # little (0.21 on a real pick) while the rest of the screen closed.
+            if seen and sorted(changes)[len(changes) // 2] >= CLOSED_MIN:
+                return PICKED, clicked
             if seen and changes[clicked] >= MAYBE_MIN and sorted(changes)[len(changes) // 2] >= MAYBE_MIN:
                 return MAYBE, clicked
             return None, None

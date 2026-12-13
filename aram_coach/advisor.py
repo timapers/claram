@@ -506,7 +506,8 @@ class Advisor:
                       owned: list[str] | None = None,
                       rerolled: list[int] | None = None,
                       chat: ChatShot | None = None,
-                      plan: bool = False, bought: dict[str, float] | None = None) -> list[dict]:
+                      plan: bool = False, bought: dict[str, float] | None = None,
+                      earlier: dict[str, tuple[str, str]] | None = None) -> list[dict]:
         parts = [f"Game state:\n{state.summary()}", self._owned_text(owned)]
         crit = self.crit_text(state, owned)
         if crit:
@@ -520,6 +521,10 @@ class Advisor:
                 parts.append(upgrades)
         if screenshot and not plan:
             parts.append(self.pool_text(owned))
+            if earlier:
+                parts.append("Rated before on this same screen (a card still there was not rerolled; "
+                             "keep its rating, the new cards next to it don't change it): "
+                             + "; ".join(f"{n} = {r} ({why})" for n, (r, why) in earlier.items()))
         if screenshot and rerolled:
             pos = ", ".join(_ordinal(i + 1) for i in sorted(rerolled))
             parts.append(f"Seen being rerolled on this screen (cannot be rerolled again): "
@@ -574,12 +579,14 @@ class Advisor:
     def advise(self, state: GameState, screenshot: bytes | None,
                owned: list[str] | None = None, rerolled: list[int] | None = None,
                chat: ChatShot | None = None, plan: bool = False,
-               bought: dict[str, float] | None = None) -> Advice:
+               bought: dict[str, float] | None = None,
+               earlier: dict[str, tuple[str, str]] | None = None) -> Advice:
         """With a screenshot: rate the augment cards. Without: the next items. plan: the game
         plan on the loading screen (skill order + opening items). bought: finished items with
-        the game time they were bought."""
+        the game time they were bought. earlier: the ratings of the cards on this same screen
+        before a reroll (name -> rating, reason); a card still there keeps its rating."""
         content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat,
-                                     plan, bought)
+                                     plan, bought, earlier)
         self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None and not plan)
@@ -596,6 +603,8 @@ class Advisor:
         for pick in advice.augments:
             if pick.rating not in RATINGS:
                 pick.rating = "ok"
+        if earlier and screenshot and not plan:
+            _keep_ratings(advice, earlier)
         # Mark cards that were already rerolled (position = order from the left).
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
@@ -722,6 +731,18 @@ class Advisor:
 def _ordinal(n: int) -> str:
     suffix = {1: "st", 2: "nd", 3: "rd"}.get(n, "th")
     return f"{n}{suffix}"
+
+
+def _keep_ratings(advice: Advice, earlier: dict[str, tuple[str, str]]) -> None:
+    """A card that was on the screen before the reroll keeps its rating and reason: a green
+    card doesn't turn yellow because a stronger one showed up next to it. Best first again."""
+    before = {_norm(n): v for n, v in earlier.items()}
+    for pick in advice.augments:
+        kept = before.get(_norm(pick.name))
+        if kept and kept[0] in RATINGS and kept[0] != pick.rating:
+            log.info("%s keeps its rating %s (Claude now said %s)", pick.name, kept[0], pick.rating)
+            pick.rating, pick.reason = kept
+    advice.augments.sort(key=lambda p: RATINGS.index(p.rating))
 
 
 def _fake_advice(state: GameState, with_cards: bool) -> Advice:

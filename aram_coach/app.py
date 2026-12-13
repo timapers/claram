@@ -388,11 +388,15 @@ class App:
                 # another screen (e.g. Stat Anvils) and its rerolls don't apply.
                 r = self.tracker.round
                 rerolled = sorted(r.rerolled) if self.tracker.is_open() and jpeg else []
+                # Rating this screen again (after a reroll): the cards still there keep theirs.
+                earlier = ({p.name: (p.rating, p.reason) for p in r.advice.augments}
+                           if self.tracker.is_open() and jpeg and r.advice is not None else {})
                 chat, self.pending_chat = self.pending_chat, None
             # Fresh state right before the request (items/gold may have changed).
             advice: Advice = self.advisor.advise(self.state or state, jpeg,
                                                  self.tracker.owned_for_advice(), rerolled, chat,
-                                                 plan=kind == PLAN, bought=dict(self.bought))
+                                                 plan=kind == PLAN, bought=dict(self.bought),
+                                                 earlier=earlier)
         except AdviceError as e:
             log.warning("Advice failed: %s", e)
             self.gamelog.event("advice_failed", request=kind, error=str(e),

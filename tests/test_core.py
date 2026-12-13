@@ -754,3 +754,26 @@ def test_pool_asked_once_per_game():
     assert "Also fill strong_augments" in plan
     adv.advise(make_state(level=1, game_time=0.0), None, [], plan=True)  # or the game plan does
     assert adv.strong
+
+
+def test_pick_while_the_picked_card_lingers():
+    """TF level 15: the picked (left) card stayed during the animation, change 0.21, while
+    the other cards were gone (0.84-0.89). That's a pick, not 'nothing'."""
+    t, shot = make_tracker()
+    after = screen([1, 2, 3])
+    closed = _noise(77, (W, H))
+    after.paste(closed.crop((int(W * 0.4), 0, W, H)), (int(W * 0.4), 0))  # B and C gone, A stays
+    assert t.classify(shot.thumb(), thumb(after), 0) == (PICKED, 0)
+
+
+def test_card_keeps_its_rating_after_a_reroll_next_to_it():
+    """Echo Cast 'good', reroll the others, Overloaded shows up: Echo Cast became 'ok'."""
+    adv = Advisor(Config(dry_run=True), [], "?")
+    earlier = {"Testaugment B": ("good", "keeps Q poke going"), "Gone Card": ("bad", "x")}
+    text = adv._user_content(make_state(), b"j", [], earlier=earlier)[-1]["text"]
+    assert "Rated before on this same screen" in text and "Testaugment B = good (keeps Q poke going)" in text
+    a = adv.advise(make_state(), b"j", [], earlier=earlier)              # fake answer: B = ok
+    b = next(p for p in a.augments if p.name == "Testaugment B")
+    assert (b.rating, b.reason) == ("good", "keeps Q poke going")
+    assert [p.rating for p in a.augments] == ["good", "good", "bad"]    # best first again
+    assert "Rated before" not in adv._user_content(make_state(), b"j", [])[-1]["text"]
