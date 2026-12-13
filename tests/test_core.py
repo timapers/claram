@@ -9,7 +9,7 @@ import pytest
 
 import mock_live_client
 from aram_coach import game_state
-from aram_coach.advisor import SCHEMA, Advice, Advisor
+from aram_coach.advisor import SCHEMA, Advice, Advisor, ChatShot
 from aram_coach.config import Config
 from aram_coach.hotkeys import _vk
 from aram_coach.items import filter_items
@@ -254,9 +254,9 @@ def test_random_augment_replaced_by_chat_result():
     assert t.owned_for_advice() == ["Dual Wield (via Prismatic Roll)"]
     assert t.owned == ["Dual Wield (via Prismatic Roll)"]
     adv = Advisor(Config(dry_run=True), [], "?")
-    a = adv.advise(make_state(), None, t.owned, chat=(b"jpeg", "Prismatic Roll"))
-    assert a.gained_augment == "Testprismatic" and a.items
-    content = adv._user_content(make_state(), None, t.owned, chat=(b"j", "Prismatic Roll"))
+    a = adv.advise(make_state(), None, t.owned, chat=ChatShot(b"jpeg", "Prismatic Roll"))
+    assert a.gained_augments == ["Testprismatic"] and a.items
+    content = adv._user_content(make_state(), None, t.owned, chat=ChatShot(b"j", "Prismatic Roll"))
     assert content[0]["type"] == "image" and "Prismatic Roll" in content[1]["text"]
 
 
@@ -521,3 +521,87 @@ def test_pick_of_a_card_rerolled_after_the_rating_is_unknown():
     t, shot = make_tracker()
     t.note_reroll(1, thumb(screen([1, 7, 3])))
     assert t.record_pick(0) == "A"                                      # an untouched card: fine
+
+
+# -- from the Zed game of 13/12: what went wrong there -------------------------------------
+
+def test_transmute_into_two_augments_keeps_both():
+    """Transmute: Chaos became Squishy Slappy Grab AND Urf's Champion: two entries, each
+    found in the wiki list (before: one name, so neither had its exact text)."""
+    t = AugmentTracker()
+    t.owned = ["Escape Plan", "Transmute: Chaos"]
+    t.replace_last("Transmute: Chaos", ["Squishy Slappy Grab (via Transmute: Chaos)",
+                                        "Urf's Champion (via Transmute: Chaos)"])
+    assert t.owned == ["Escape Plan", "Squishy Slappy Grab (via Transmute: Chaos)",
+                       "Urf's Champion (via Transmute: Chaos)"]
+    adv = Advisor(Config(dry_run=True), [], "?", augments={
+        "Urf's Champion": "Prismatic: Quest: Score 18 champion takedowns. Reward: The Golden Spatula.",
+        "Squishy Slappy Grab": "Prismatic: Slappy hands."})
+    text = adv._user_content(make_state(), None, t.owned)[0]["text"]
+    assert "Golden Spatula" in text and "Slappy hands" in text
+    assert SCHEMA["properties"]["gained_augments"]["type"] == "array"
+
+
+def test_probable_pick_is_confirmed_through_the_chat():
+    """Forged By The Master: the click on the card changed every column by ~0.32, just below
+    CLOSED_MIN, and the pick was missed. Now: a probable pick, confirmed by the chat."""
+    from aram_coach.augment_tracker import MAYBE
+    t, shot = make_tracker()
+    before = shot.thumb()
+    dimmed = thumb(Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.45))  # ~0.30 per column
+    changes = t.column_changes(before, dimmed)
+    assert all(0.25 <= c < 0.35 for c in changes), changes
+    assert t.classify(before, dimmed, 2) == (MAYBE, 2)
+    assert t.classify(before, before, 2) == (None, None)               # nothing changed
+    t.mark_maybe(2)
+    # A click next to the cards while the screen closes is no longer taken for a reroll.
+    assert t.classify(before, thumb(screen([1, 2, 7])), None) == (None, None)
+    # The chat says what was chosen (an ally's line would not name these cards).
+    assert t.confirm_from_chat(["Wooglet's Witchcap"]) is None
+    assert t.confirm_from_chat(["c"]) == 2
+
+
+def test_new_screen_after_a_probable_pick_notes_that_card():
+    t, _ = make_tracker()
+    t.mark_maybe(1)
+    assert t.close_unresolved() == "B (probably)" and t.owned == ["B (probably)"]
+    t, _ = make_tracker()
+    assert t.close_unresolved() == "unknown"
+    adv = Advisor(Config(dry_run=True), [], "?", augments={"Forged By The Master": "Gold: 45% more."})
+    assert "45% more" in adv._user_content(make_state(), None, ["Forged By The Master (probably)"])[0]["text"]
+
+
+def test_chat_confirmation_request():
+    adv = Advisor(Config(dry_run=True), [], "?")
+    chat = ChatShot(b"j", "Forged By The Master", random=False)
+    text = adv._user_content(make_state(), None, [], chat=chat)[-1]["text"]
+    assert "probably picked 'Forged By The Master'" in text and "Ezreal" in text
+    assert adv.advise(make_state(), None, [], chat=chat).gained_augments == ["Forged By The Master"]
+    assert adv.advise(make_state(), None, []).gained_augments == []    # no chat: nothing
+
+
+def test_stat_anvils_are_not_augments():
+    assert "stat_anvils" in SCHEMA["required"]
+    adv = Advisor(Config(dry_run=True), [], "?")
+    assert "Stat Anvil" in adv.system
+    a = adv.advise(make_state(), None, [])
+    assert not a.stat_anvils
+
+
+def test_item_advice_remembers_purchases_and_its_previous_advice():
+    """Death's Dance advised and bought, three minutes later: 'sell Death's Dance'. Now the
+    question says what was bought recently and what was advised last time."""
+    adv = Advisor(Config(dry_run=True), [], "?")
+    state = make_state(game_time=900.0)
+    state.me.items = ["Death's Dance", "Eclipse"]
+    adv.advise(state, None, [])
+    later = make_state(game_time=1080.0)
+    later.me.items = ["Death's Dance", "Eclipse"]
+    text = adv._user_content(later, None, [], bought={"Death's Dance": 1000.0, "Eclipse": 300.0})[-1]["text"]
+    assert "Bought recently: Death's Dance (1:20 ago)" in text and "Eclipse (" not in text
+    assert "Your previous item advice (3:00 ago): Mercury's Treads" in text
+    # Not for augment ratings, and gone in the next game.
+    assert "Bought recently" not in adv._user_content(later, b"j", [], bought={"Death's Dance": 1000.0})[-1]["text"]
+    adv.reset()
+    assert "previous item advice" not in adv._user_content(later, None, [])[-1]["text"]
+    assert "Never tell the player to sell an item listed as bought recently" in adv.system

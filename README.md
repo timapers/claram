@@ -96,17 +96,28 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
    - click on the **reroll button** under a card and that card changes: that card was
      **rerolled**. The button you clicked decides which card; every click is checked on its
      own, so three quick rerolls in a row are all seen. Press F7 again to rate the new cards.
-     Claude also reads the greyed-out reroll buttons on the screenshot.
-   If it can't tell, the augment is noted as "unknown". The same goes for picking a card you
+     Claude also reads the greyed-out reroll buttons on the screenshot. F7 right after a
+     reroll first waits (at most 1.5 s) until that reroll has been checked, and F7 or F8
+     pressed while Claude is still busy runs right after, instead of being dropped;
+   - click **inside a card** and the whole screen changes a lot, but not quite enough to be
+     sure (a pick animation): that card was **probably picked** (overlay: ✓?). The coach saves
+     the chat ("… has chosen X") and Claude confirms the pick with your next F7 or F8. If a
+     new choice screen comes first, the card is noted as "X (probably)".
+   **Stat Anvil** screens (stat shards with the label "Stat Anvil") are rated with F7 like
+   augments, but they are not counted as an augment and don't affect an augment choice you
+   deferred. If it can't tell, the augment is noted as "unknown". The same goes for picking a card you
    rerolled after the last F7: the coach doesn't know its name, so press F7 after rerolling.
 4. **Crit above 100%**: the game never reports more than 100% crit. The coach adds up the crit
    of your items (Riot's data) and of your augments itself, and tells Claude how much is
    wasted (e.g. It's Critical + three crit items = 150%), so it stops recommending crit.
 5. **F8** asks for items. If your items, your augments and the enemies' items haven't changed
-   since the last item advice, it shows that advice again without asking Claude.
+   since the last item advice, it shows that advice again without asking Claude. Claude also
+   gets what you bought in the last 5 minutes and its own previous item advice, so it doesn't
+   tell you to sell the item it just had you buy.
 6. If you pick an augment that grants a random other augment (e.g. a roll into a random
    Prismatic), the coach saves a screenshot of the chat at the bottom left. With your next F7
-   or F8, Claude reads which augment you got (e.g. "Dual Wield") and uses it from then on.
+   or F8, Claude reads which augment(s) you got (e.g. "Dual Wield", or both augments of
+   Transmute: Chaos) and uses them, each with its exact text, from then on.
    Keep the chat in its default bottom-left spot for this.
 7. After you respawn the overlay shrinks to one line with your next item.
 

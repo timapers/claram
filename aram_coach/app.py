@@ -14,8 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import capture, game_state, wiki
-from .advisor import Advice, Advisor, AdviceError
-from .augment_tracker import HIDDEN, PICKED, REROLL, AugmentTracker, Card
+from .advisor import Advice, Advisor, AdviceError, ChatShot
+from .augment_tracker import HIDDEN, MAYBE, PICKED, REROLL, AugmentTracker, Card
 from .champions import Champions
 from .config import ROOT, Config, load_config
 from .gamelog import GameLog
@@ -29,6 +29,7 @@ SAVE_PATH = LOG_DIR / "current_game.json"   # your augments, kept across a resta
 GAME_GONE_AFTER_S = 5.0
 AUGMENTS, ITEMS, PLAN = "augments", "items", "plan"
 PLAN_BEFORE_S = 60.0   # game plan only when the coach sees the game this early (loading screen)
+CHECKS_WAIT_S = 1.5    # F7 waits this long at most for click checks still running (a reroll)
 log = logging.getLogger("aram_coach")
 
 
@@ -73,7 +74,11 @@ class App:
         self.pending_clicks: list = []     # clicks while waiting for advice: (x, y, image)
         self.checking_reopen = False       # checking whether a hidden choice screen is open again
         self.last_reopen_check = 0.0
-        self.pending_chat: tuple[bytes, str] | None = None  # chat after a random augment
+        self.pending_chat: ChatShot | None = None  # chat after a random or probable pick
+        self.queued: str | None = None     # hotkey pressed while busy: run it right after
+        self.checks = 0                    # click checks still running
+        self.checks_done = threading.Condition(self.track_lock)
+        self.bought: dict[str, float] = {}  # finished item -> game time it was bought
 
         # Reuse item advice as long as your items, augments and the enemies' items don't change.
         self.last_item_key: tuple | None = None
@@ -167,6 +172,9 @@ class App:
         if prev is None or me.items != prev.items:
             self.gamelog.event("items", items=me.items, small=me.small_items,
                                slots=me.slots_used, finished_build=me.build_finished)
+            if prev is not None:  # what you just bought (against advice that flips)
+                for name in set(me.items) - set(prev.items) - set(me.small_items):
+                    self.bought[name] = state.game_time
         if prev is not None and me.is_dead and not prev.is_dead:
             self.gamelog.event("death", kda=me.kda)
         self.logged = me
@@ -222,6 +230,8 @@ class App:
         self.was_dead = False
         self.advisor.reset()
         self.last_item_key, self.last_item_advice = None, None
+        self.bought = {}
+        self.queued = None
         with self.track_lock:
             self.tracker.reset()
             saved = load_saved_augments(SAVE_PATH, key, time.time() - state.game_time)
@@ -299,32 +309,56 @@ class App:
             self.post(self.overlay.set_status, "unchanged", "ok")
             return
         if not self.call_lock.acquire(blocking=False):
-            log.info("Still busy with the previous request")
-            self.gamelog.event("still_busy", request=kind)
-            self.post(self.overlay.set_status, "still thinking…", "busy")
+            # Not dropped: e.g. F7 again right after a reroll must rate the new card.
+            self.queued = kind
+            log.info("Still busy with the previous request: %s queued", kind)
+            self.gamelog.event("still_busy", request=kind, queued=True)
+            self.post(self.overlay.set_status, "still thinking… (queued)", "busy")
             return
         self.post(self.overlay.set_status, "thinking…", "busy")
         self.worker.submit(self._advise, state, kind)
 
+    def _run_queued(self) -> None:
+        kind, self.queued = self.queued, None
+        if kind and self.state is not None:
+            log.info("Running the queued %s request", kind)
+            self.request(kind)
+
+    def _wait_for_checks(self) -> None:
+        """A reroll (or pick) clicked just before F7 is still being checked: wait for it, so
+        the screenshot shows the new card and the question knows it was rerolled."""
+        with self.checks_done:
+            self.checks_done.wait_for(lambda: self.checks == 0, timeout=CHECKS_WAIT_S)
+
     def _advise(self, state, kind: str) -> None:
+        try:
+            self._advise_now(state, kind)
+        finally:
+            if self.queued:
+                threading.Thread(target=self._run_queued, daemon=True).start()
+
+    def _advise_now(self, state, kind: str) -> None:
         started = time.monotonic()
         shot, screenshot = None, ""
         try:
             jpeg = None
             if kind == AUGMENTS:
+                self._wait_for_checks()
                 shot = capture.grab_center(self.cfg.monitor)
                 with self.track_lock:
                     self.armed, self.pending_clicks = True, []
                 jpeg = shot.jpeg()
                 screenshot = self.gamelog.image("shot", jpeg) if self.cfg.save_screenshots else ""
             with self.track_lock:
+                # Only an open screen is surely the one on the screenshot: a hidden one may be
+                # another screen (e.g. Stat Anvils) and its rerolls don't apply.
                 r = self.tracker.round
-                rerolled = sorted(r.rerolled) if r is not None and jpeg else []
+                rerolled = sorted(r.rerolled) if self.tracker.is_open() and jpeg else []
                 chat, self.pending_chat = self.pending_chat, None
             # Fresh state right before the request (items/gold may have changed).
             advice: Advice = self.advisor.advise(self.state or state, jpeg,
                                                  self.tracker.owned_for_advice(), rerolled, chat,
-                                                 plan=kind == PLAN)
+                                                 plan=kind == PLAN, bought=dict(self.bought))
         except AdviceError as e:
             log.warning("Advice failed: %s", e)
             self.gamelog.event("advice_failed", request=kind, error=str(e),
@@ -351,7 +385,7 @@ class App:
                            rerolled=rerolled, with_chat=bool(chat),
                            question=self.advisor.last_request, answer=self.advisor.last_answer,
                            tokens=u)
-        gained = self._apply_gained(chat[1], advice.gained_augment.strip()) if chat else ""
+        gained = self._apply_chat(chat, advice.gained_augments) if chat else ""
         prefix = f"✓ {gained} · " if gained else ""
 
         if kind in (ITEMS, PLAN):
@@ -367,6 +401,15 @@ class App:
             with self.track_lock:
                 self.armed = False
             self.post(self.overlay.set_status, f"{prefix}no augment cards on screen", "error")
+            return
+        if advice.stat_anvils:
+            # Not an augment screen: rate it, but leave the augment choice (if any) alone.
+            with self.track_lock:
+                self.armed, self.pending_clicks = False, []
+            log.info("Stat Anvil cards: rated, not followed as an augment choice")
+            self.gamelog.event("stat_anvils", cards=[p.name for p in advice.augments])
+            self.post(self.overlay.show_advice, advice)
+            self.post(self.overlay.set_status, f"{prefix}stat anvil · {took:.0f}s", "ok")
             return
         names = [p.name for p in advice.augments]
         # Rating the same screen again (after a reroll, or the hidden screen you reopened)
@@ -400,10 +443,12 @@ class App:
             self.armed = False
             r = self.tracker.round
             if r is not None and not same_screen:
-                # Previous screen (open or hidden) without a recognized pick: note it as unknown.
-                self.tracker.record_unknown_pick()
-                log.info("Previous augment pick not recognized, noted as unknown")
-                self.gamelog.event("pick_unknown", reason="new choice screen, previous pick not seen")
+                # Previous screen (open or hidden) without a recognized pick: the card that was
+                # probably picked, else unknown.
+                name = self.tracker.close_unresolved()
+                log.info("Previous augment pick not recognized, noted as %s", name)
+                self.gamelog.event("pick_unknown", reason="new choice screen, previous pick not seen",
+                                   noted_as=name)
             rerolled = set(r.rerolled) if r is not None and same_screen else set()
             if r is not None and same_screen:
                 level = r.level
@@ -434,6 +479,10 @@ class App:
                 res, c = self.tracker.classify(None, now, idx)
                 checked.append({"click": [x, y], "card": idx, "changes": self.tracker.last_changes,
                                 "result": res})
+                if res == MAYBE:
+                    self.tracker.mark_maybe(c)
+                    result, card = MAYBE, c
+                    continue
                 if res in (PICKED, HIDDEN):
                     result, card = res, c
                     break
@@ -456,6 +505,12 @@ class App:
                 self._announce_hidden()
             elif result == REROLL and not clicks:
                 self.tracker.note_reroll(card, now)
+            maybe_name = self.tracker.round.cards[card].name if result == MAYBE else ""
+        if maybe_name:
+            log.info("Card %d (%s) probably picked while thinking: confirming through the chat",
+                     card + 1, maybe_name)
+            self.gamelog.event("pick_probable", card=card, name=maybe_name)
+            threading.Thread(target=self._grab_chat, args=(maybe_name, False), daemon=True).start()
         return result
 
     def _tracking_active(self) -> bool:
@@ -498,7 +553,17 @@ class App:
                 target, args = self._click_target(x, y, before)
             else:
                 return
-        threading.Thread(target=target, args=args, daemon=True).start()
+            self.checks += 1
+        threading.Thread(target=self._counted, args=(target, args), daemon=True).start()
+
+    def _counted(self, target, args) -> None:
+        """Runs a click check; F7 waits until no check is running anymore."""
+        try:
+            target(*args)
+        finally:
+            with self.checks_done:
+                self.checks -= 1
+                self.checks_done.notify_all()
 
     def _click_target(self, x: int, y: int, before):
         """The check for this click: a reroll button, or a card / somewhere else."""
@@ -546,7 +611,7 @@ class App:
 
     def _resolve_click(self, idx: int | None, before) -> None:
         try:
-            result, card, name = None, None, None
+            result, card, name, maybe = None, None, None, None
             for delay in (0.8, 0.9, 1.2):  # animations (e.g. a card flipping): look up to 3 times
                 time.sleep(delay)
                 after = capture.grab_center(self.cfg.monitor).thumb()
@@ -561,7 +626,12 @@ class App:
                     self.gamelog.event("click_result", card=idx, after_s=delay,
                                        changes=self.tracker.last_changes, result=result)
                     # Act on the result while still holding the lock: no other click in between.
-                    if result == PICKED:
+                    if result == MAYBE:  # keep looking: it may still close all the way
+                        maybe, result = card, None
+                        if delay == 1.2:
+                            self.tracker.mark_maybe(card)
+                            name = self.tracker.round.cards[card].name
+                    elif result == PICKED:
                         name = self.tracker.record_pick(card)
                     elif result == HIDDEN:
                         self._announce_hidden()
@@ -572,6 +642,11 @@ class App:
             if result == PICKED:
                 self._announce_pick(name)
                 self._after_pick()
+            elif maybe is not None and name:
+                log.info("Card %d (%s) probably picked: confirming through the chat", maybe + 1, name)
+                self.gamelog.event("pick_probable", card=maybe, name=name)
+                self.post(self.overlay.set_status, f"✓? {name} · {self.cfg.hotkey_items} for items", "ok")
+                self._grab_chat(name, random=False)
             elif result == REROLL:
                 log.info("Card %d rerolled", card + 1)
                 self.gamelog.event("reroll", card=card)
@@ -609,29 +684,50 @@ class App:
             random_pick = self.tracker.last_pick_random and bool(self.tracker.owned)
             self.tracker.last_pick_random = False
             card = self.tracker.owned[-1] if random_pick else ""
-        if not random_pick:
-            return
+        if random_pick:
+            self._grab_chat(card, random=True)
+
+    def _grab_chat(self, card: str, random: bool) -> None:
+        """The chat says what you got ("transformed into X") or chose ("has chosen X"):
+        grab it now and send it along with your next request."""
         time.sleep(1.5)
         try:
             jpeg = capture.grab_chat(self.cfg.monitor)
             name = self.gamelog.image("chat", jpeg) if self.cfg.save_screenshots else ""
             with self.track_lock:
-                self.pending_chat = (jpeg, card)
-            log.info("Random augment picked (%s): chat saved for the next request", card)
-            self.gamelog.event("chat_saved", card=card, screenshot=name)
+                self.pending_chat = ChatShot(jpeg, card, random)
+            log.info("%s (%s): chat saved for the next request",
+                     "Random augment picked" if random else "Probable pick", card)
+            self.gamelog.event("chat_saved", card=card, random=random, screenshot=name)
         except Exception:
             log.exception("Chat screenshot failed")
 
-    def _apply_gained(self, card: str, gained: str) -> str:
-        """Replace the random augment with what the chat reports. Returns that name."""
-        if not gained or gained.lower() == card.lower():
-            log.info("Could not find in the chat which augment %s gave", card)
-            return ""
+    def _apply_chat(self, chat: ChatShot, names: list[str]) -> str:
+        """What the chat says: confirms a probable pick, and/or replaces a random augment by
+        what it became (one entry per augment). Returns what to show, or empty."""
         with self.track_lock:
-            self.tracker.replace_last(card, f"{gained} (via {card})")
-        log.info("Got %s via %s (all: %s)", gained, card, self.tracker.owned_text())
-        self.gamelog.event("random_augment_result", card=card, gained=gained)
-        return gained
+            if not chat.random:
+                idx = self.tracker.confirm_from_chat(names)
+                if idx is None:
+                    log.info("Chat does not confirm the probable pick of %s", chat.card)
+                    self.gamelog.event("pick_not_confirmed", card=chat.card, chat=names)
+                    return ""
+                card = self.tracker.round.cards[idx]
+                picked = self.tracker.record_pick(idx)
+                self.tracker.last_pick_random = False
+                self.gamelog.event("pick", name=picked, augments=self.tracker.owned, via="chat")
+                log.info("Chat confirms the pick: %s (all: %s)", picked, self.tracker.owned_text())
+                if not card.random or picked == "unknown":
+                    return picked
+                chat = ChatShot(chat.jpeg, picked, True)
+            gained = [n for n in names if n.lower() != chat.card.lower()]
+            if not gained:
+                log.info("Could not find in the chat which augment %s gave", chat.card)
+                return ""
+            self.tracker.replace_last(chat.card, [f"{n} (via {chat.card})" for n in gained])
+        log.info("Got %s via %s (all: %s)", gained, chat.card, self.tracker.owned_text())
+        self.gamelog.event("random_augment_result", card=chat.card, gained=gained)
+        return " + ".join(gained)
 
     def _announce_pick(self, name: str | None) -> None:
         log.info("Augment picked: %s (all: %s)", name or "unknown", self.tracker.owned_text())

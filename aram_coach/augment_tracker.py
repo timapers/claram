@@ -13,6 +13,9 @@ Per choice screen:
    - every card column changed + click next to them -> you hid the screen (choice deferred);
    - one column changed (and only that one), click elsewhere -> that card was rerolled;
    - (almost) nothing changed                       -> the click did nothing.
+   - click inside a card, and every column changed a lot but just not enough to be sure
+     (a pick animation measured 0.32 in a real game) -> that card was PROBABLY picked: the
+     chat ("<you> has chosen X") is sent with the next request to confirm it.
    Every click is checked on its own: quick clicks right after each other are not skipped.
 3. While the screen is hidden we check on your next clicks whether it is open again
    (the same cards as before). Then the advice is shown again.
@@ -29,6 +32,7 @@ from .capture import Shot, changed_fraction
 PICKED = "picked"
 HIDDEN = "hidden"
 REROLL = "reroll"
+MAYBE = "maybe"
 
 # Thresholds (fraction of changed pixels per card column). Every click is logged with the
 # measured values, so these can be tuned after real games.
@@ -40,6 +44,9 @@ REROLL_MIN = 0.12        # fallback, click elsewhere: stricter (no hover glow ta
 OTHERS_MAX = 0.10        # the other columns stayed (almost) the same...
 OTHERS_RATIO = 3.0       # ...or changed at least 3x less than the rerolled card
 REOPEN_MAX = 0.25        # every column looks like the original again -> screen open again
+# Click inside a card: the clicked card and most others changed at least this much, but less
+# than CLOSED_MIN -> probably picked (measured [0.32, 0.32, 0.24] on a real, missed pick).
+MAYBE_MIN = 0.25
 # The reroll buttons sit just below each card; the big hide button lower, in the middle.
 # Band below the cards that counts as a reroll button, as a share of the card height.
 REROLL_BAND = 0.17
@@ -75,6 +82,7 @@ class Round:
     rerolled: set[int] = field(default_factory=set)   # positions (from the left) already rerolled
     changed: set[int] = field(default_factory=set)    # rerolled after Claude read the cards
     opened_at: float = field(default_factory=time.monotonic)
+    maybe: int | None = None  # card probably picked (to confirm through the chat)
 
     def half_width(self) -> float:
         xs = sorted(c.x for c in self.cards)
@@ -156,16 +164,50 @@ class AugmentTracker:
         self.round = None
         return card.name
 
-    def replace_last(self, old: str, new: str) -> None:
-        """A random augment became X: replace the card name with what you really got."""
+    def replace_last(self, old: str, new: str | list[str]) -> None:
+        """A random augment became X (or X and Y, e.g. Transmute: Chaos): replace the card
+        name with what you really got, one entry per augment."""
+        new = [new] if isinstance(new, str) else list(new)
         for i in range(len(self.owned) - 1, -1, -1):
             if self.owned[i] == old:
-                self.owned[i] = new
+                self.owned[i:i + 1] = new
                 return
 
     def record_unknown_pick(self) -> None:
         self.owned.append("unknown")
         self.round = None
+
+    def close_unresolved(self) -> str:
+        """A new choice screen while the previous one had no recognized pick. A card that was
+        probably picked is noted with '(probably)' (its exact text is still found by name);
+        otherwise 'unknown'."""
+        r = self.round
+        if r is not None and r.maybe is not None and r.maybe not in r.changed:
+            card = r.cards[r.maybe]
+            name = f"{card.name} (probably)"
+            self.owned.append(name)
+            if card.effect:
+                self.effects[name] = card.effect
+            self.round = None
+            return name
+        self.record_unknown_pick()
+        return "unknown"
+
+    def mark_maybe(self, index: int) -> None:
+        if self.round is not None:
+            self.round.maybe = index
+
+    def confirm_from_chat(self, names: list[str]) -> int | None:
+        """The chat lists what the player has chosen: if that is a card of the screen with a
+        probable pick, record that card as picked. Returns its index, or None."""
+        r = self.round
+        if r is None or r.maybe is None:
+            return None
+        said = {_norm(n) for n in names}
+        for i, c in enumerate(r.cards):
+            if _norm(c.name) in said:
+                return i
+        return None
 
     def hide(self) -> None:
         if self.round:
@@ -299,6 +341,8 @@ class AugmentTracker:
             self.last_changes = [round(c, 2) for c in changes] + ([] if seen else ["not on screen"])
             if seen and changes[clicked] >= CLOSED_MIN:
                 return PICKED, clicked
+            if seen and changes[clicked] >= MAYBE_MIN and sorted(changes)[len(changes) // 2] >= MAYBE_MIN:
+                return MAYBE, clicked
             return None, None
         log = []
         for base in ([before] if before is not None else []) + [r.reference]:
@@ -321,6 +365,8 @@ class AugmentTracker:
         j = max(range(len(changes)), key=lambda i: changes[i])
         others = max((c for i, c in enumerate(changes) if i != j), default=0.0)
         already = self.round is not None and j in self.round.rerolled
+        if self.round is not None and self.round.maybe is not None:
+            return None, None  # probably picked: the screen is closing, not rerolling
         if changes[j] >= REROLL_MIN and not already and (
                 others <= OTHERS_MAX or others * OTHERS_RATIO <= changes[j]):
             return REROLL, j
@@ -340,3 +386,7 @@ class AugmentTracker:
     def owned_for_advice(self) -> list[str]:
         """Your augments with their effect, so the item advice can plan e.g. quest items."""
         return [f"{n} ({self.effects[n]})" if self.effects.get(n) else n for n in self.owned]
+
+
+def _norm(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())

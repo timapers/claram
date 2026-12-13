@@ -186,7 +186,8 @@ class Overlay:
             self.last_items = list(advice.items)
         lines: list[list[tuple[str, str]]] = []
         if advice.cards_visible and advice.augments:
-            lines.append([("AUGMENTS  (left → right)", "head")])
+            head = "STAT ANVIL" if advice.stat_anvils else "AUGMENTS"
+            lines.append([(f"{head}  (left → right)", "head")])
             best = advice.augments[0].name
             # Same order as on your screen (left -> right), colour = rating.
             for pick in sorted(advice.augments, key=lambda p: p.x):

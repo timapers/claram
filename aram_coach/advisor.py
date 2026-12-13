@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, PrivateAttr
@@ -54,7 +55,8 @@ class Advice(BaseModel):
     cards_bottom: float = 0.8   # bottom of the cards (without reroll buttons)
     augments: list[AugmentPick]
     items: list[ItemPick]
-    gained_augment: str = ""  # augment the chat reports after a random augment
+    gained_augments: list[str] = []  # augments the chat says the player got / has chosen
+    stat_anvils: bool = False  # the cards are Stat Anvil shards, not augments
     skill_order: str = ""     # game plan only: which abilities to max, first points
     _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
     _plan: bool = PrivateAttr(default=False)       # the game plan from the loading screen
@@ -104,11 +106,12 @@ SCHEMA = {
                 "additionalProperties": False,
             },
         },
-        "gained_augment": {"type": "string"},
+        "gained_augments": {"type": "array", "items": {"type": "string"}},
+        "stat_anvils": {"type": "boolean"},
         "skill_order": {"type": "string"},
     },
-    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augment",
-                 "skill_order"],
+    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augments",
+                 "stat_anvils", "skill_order"],
     "additionalProperties": False,
 }
 
@@ -159,8 +162,14 @@ against the other cards, not against "a random reroll".
 - random_augment (per card): true if the card grants a random other augment (e.g. a \
 "roll" into a random Prismatic, or a transmute). The game then reports in the chat which \
 augment the player got. Otherwise false.
-- gained_augment: only when a chat screenshot is included: the exact name of the augment \
-the chat says the player just got. Otherwise an empty string.
+- gained_augments: only when a chat screenshot is included: the exact names of the \
+augments the chat says the PLAYER (their own champion, not an ally) just got: "has \
+chosen X" lines and "<random augment> transformed into X" lines (a transmute can give \
+two). Each augment once. Otherwise an empty list.
+- stat_anvils: true if the cards on the screenshot are Stat Anvil shards (the small label \
+"Stat Anvil" under the name, a single stat like "+20% Omnivamp") instead of augments. \
+Rate them the same way (they are not augments and don't count as an augment pick). \
+Otherwise false.
 - items: (only when asked) the next 3 items in buy order, taking into account what the \
 player already has, their augments and the enemies (e.g. anti-heal against lots of \
 healing, armor against lots of AD, MR against lots of AP, tenacity against lots of CC). \
@@ -202,6 +211,10 @@ ARAM: Mayhem starts at level 3, so name the three points to put in right away. R
 it can be leveled, unless the kit says otherwise. Format, at most 14 words: \
 "max Q > E > W · start Q, E, W · R at 6/11/16", optionally one short reason after " · " \
 (e.g. "Q is your poke vs 4 ranged").
+- Consistency (item requests): when your previous item advice is given, stick to it \
+unless something changed since (enemy items, augments, the player keeps dying to \
+something new). Never tell the player to sell an item listed as bought recently, unless \
+the build is clearly wrong for this game; then say why in the reason.
 - reason for augments: English, at most 6 words, concrete (e.g. "sustain vs 3 assassins", \
 "synergy with your on-hit").
 - reason for items: English, at most 10 words: why, or in which situation (e.g. "first: \
@@ -245,6 +258,7 @@ and count a crit-granting augment's crit as worth nothing.
 """
 
 
+RECENT_BUY_S = 300.0     # an item bought less than 5 minutes ago (game time) is "recent"
 MAX_AUGMENT_CHARS = 500  # per augment in the list (a few have long ability texts)
 
 
@@ -303,6 +317,19 @@ class AugmentBook:
         return f"{found} ({self.augments[found]})" if found else None
 
 
+@dataclass
+class ChatShot:
+    """The chat at the bottom left, grabbed just after a pick."""
+    jpeg: bytes
+    card: str            # the card that was picked, or probably picked
+    random: bool = True  # the card grants random augment(s); else: confirm a probable pick
+
+
+def _clock(seconds: float) -> str:
+    s = max(0, int(seconds))
+    return f"{s // 60}:{s % 60:02d}"
+
+
 def _image(jpeg: bytes) -> dict:
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                         "data": base64.standard_b64encode(jpeg).decode("ascii")}}
@@ -322,9 +349,25 @@ class Advisor:
         self.last_usage: dict = {}
         self.last_request = ""      # the text of the last question (for the game log)
         self.last_answer: dict = {}  # Claude's answer before any clean-up (for the game log)
+        self.last_items: tuple[float, str] | None = None  # (game time, previous item advice)
 
     def reset(self) -> None:
         self._kits_key = ()
+        self.last_items = None
+
+    def history_text(self, state: GameState, bought: dict[str, float] | None) -> str:
+        """What the player bought lately and what you advised last time: against advice
+        that flips (buy Death's Dance, three minutes later: sell Death's Dance)."""
+        lines = []
+        recent = [(n, t) for n, t in (bought or {}).items()
+                  if n in state.me.items and state.game_time - t < RECENT_BUY_S]
+        if recent:
+            lines.append("Bought recently: " + ", ".join(
+                f"{n} ({_clock(state.game_time - t)} ago)" for n, t in sorted(recent, key=lambda x: x[1])))
+        if self.last_items:
+            t, text = self.last_items
+            lines.append(f"Your previous item advice ({_clock(state.game_time - t)} ago): {text}")
+        return "\n".join(lines)
 
     def kits_text(self, state: GameState) -> str:
         """Kits of all 10 champions; stays the same for the whole game (so it can be cached)."""
@@ -384,12 +427,16 @@ class Advisor:
     def _user_content(self, state: GameState, screenshot: bytes | None,
                       owned: list[str] | None = None,
                       rerolled: list[int] | None = None,
-                      chat: tuple[bytes, str] | None = None,
-                      plan: bool = False) -> list[dict]:
+                      chat: ChatShot | None = None,
+                      plan: bool = False, bought: dict[str, float] | None = None) -> list[dict]:
         parts = [f"Game state:\n{state.summary()}", self._owned_text(owned)]
         crit = self.crit_text(state, owned)
         if crit:
             parts.append(crit)
+        if not screenshot and not plan:
+            history = self.history_text(state, bought)
+            if history:
+                parts.append(history)
         if screenshot and rerolled:
             pos = ", ".join(_ordinal(i + 1) for i in sorted(rerolled))
             parts.append(f"Seen being rerolled on this screen (cannot be rerolled again): "
@@ -422,28 +469,39 @@ class Advisor:
         if screenshot:
             content.append(_image(screenshot))
         if chat:
-            content.append(_image(chat[0]))
-            parts.append(f"{'Second' if screenshot else 'Only'} image: the chat at the bottom left, "
-                         f"just after the player picked '{chat[1]}', an augment that grants a random "
-                         "augment. Put the augment the chat says the player got in gained_augment "
-                         "(exact name), or an empty string if you can't see it. Also use that "
-                         "augment for the advice.")
+            content.append(_image(chat.jpeg))
+            img = "Second" if screenshot else "Only"
+            if chat.random:
+                parts.append(f"{img} image: the chat at the bottom left, just after the player "
+                             f"({state.me.champion}) picked '{chat.card}', an augment that grants "
+                             "random augment(s). Put every augment the chat says the player got in "
+                             "gained_augments (exact names), or an empty list if you can't see it. "
+                             "Also use those augments for the advice.")
+            else:
+                parts.append(f"{img} image: the chat at the bottom left, just after the player "
+                             f"({state.me.champion}) probably picked '{chat.card}' (not sure). Put "
+                             "the augment(s) the chat says the player has chosen or got in "
+                             "gained_augments (exact names), or an empty list if the chat shows no "
+                             "such line for the player.")
         content.append({"type": "text", "text": "\n\n".join(parts)})
         return content
 
     def advise(self, state: GameState, screenshot: bytes | None,
                owned: list[str] | None = None, rerolled: list[int] | None = None,
-               chat: tuple[bytes, str] | None = None, plan: bool = False) -> Advice:
+               chat: ChatShot | None = None, plan: bool = False,
+               bought: dict[str, float] | None = None) -> Advice:
         """With a screenshot: rate the augment cards. Without: the next items. plan: the game
-        plan on the loading screen (skill order + opening items)."""
-        content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat, plan)
+        plan on the loading screen (skill order + opening items). bought: finished items with
+        the game time they were bought."""
+        content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat,
+                                     plan, bought)
         self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None and not plan)
             if plan:
                 advice.skill_order = "max Q > E > W · start Q, E, W · R at 6/11/16"
             if chat:
-                advice.gained_augment = "Testprismatic"
+                advice.gained_augments = ["Testprismatic"] if chat.random else [chat.card]
         else:
             advice = self._call_claude_code(state, content)
         self.last_answer = advice.model_dump()
@@ -475,6 +533,13 @@ class Advisor:
                 pick.sell = ""
             if i > 0 or pick.buy_now.strip().lower() in ("", "none", "-", "nothing"):
                 pick.buy_now = ""
+        advice.gained_augments = list(dict.fromkeys(
+            n.strip() for n in advice.gained_augments if n.strip()))[:3] if chat else []
+        if not screenshot or plan:
+            advice.stat_anvils = False
+        if advice.items and (screenshot is None or plan):
+            self.last_items = (state.game_time, ", ".join(
+                f"{p.name} (sell {p.sell})" if p.sell else p.name for p in advice.items))
         return advice
 
     # -- through Claude Code (your Claude Pro/Max subscription) ------------------
