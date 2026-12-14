@@ -5,7 +5,9 @@ or tells you which items to build next. The advice takes your champion, your bui
 augments, your allies and the enemies into account.
 
 Claude is only asked when you press **F7** or **F8**, plus **once on the loading screen** for
-your game plan (skill order and opening items). Turn that off with `"game_plan": false`.
+your game plan (skill order and opening items; turn it off with `"game_plan": false`). F7
+never waits for the game plan: it is asked right away, next to it, and while an augment choice
+is on screen the plan doesn't replace the ratings but waits under F8 ("plan ready · F8").
 
 ```
 ✻ CLARAM · ZERI                                  game plan · 6s
@@ -100,7 +102,11 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
      and that card changes (the screen closes, or the next choice appears): that augment is
      picked;
    - click **next to the cards** (e.g. hide) and the screen closes: choice **deferred**.
-     Reopen it later and the same advice shows again;
+     Reopen it later and the same advice shows again. Until you pick, the overlay keeps a
+     yellow line "⚠ Level 15 augment not picked yet?", also when it shrinks after you
+     respawn, so a hidden choice isn't forgotten. The same line shows when a screen stays
+     open for 2.5 minutes without a recognized pick. It goes away once you pick, the screen
+     is open again, or the next choice screen is rated with F7;
    - click on the **reroll button** under a card and that card changes: that card was
      **rerolled**. The button you clicked decides which card; every click is checked on its
      own, so three quick rerolls in a row are all seen. Press F7 again to rate the new cards.
@@ -115,18 +121,27 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
      new choice screen comes first, the card is noted as "X (probably)".
    **Stat Anvil** screens (stat shards with the label "Stat Anvil") are rated with F7 like
    augments, but they are not counted as an augment and don't affect an augment choice you
-   deferred. If it can't tell, the augment is noted as "unknown". The same goes for picking a card you
+   deferred. **Empower** screens (HEAVY, POWER, THRASH, DOOM: +20 ability haste and 10% more
+   damage on Q, W, E or R; an extra screen, e.g. right after your level 3 augment) are rated
+   and followed like augments, and Claude knows your pick, but it doesn't fill one of the 4
+   augment slots. If it can't tell, the augment is noted as "unknown". The same goes for picking a card you
    rerolled after the last F7: the coach doesn't know its name, so press F7 after rerolling.
 4. **Crit above 100%**: the game never reports more than 100% crit. The coach adds up the crit
    of your items (Riot's data) and of your augments itself, and tells Claude how much is
    wasted (e.g. It's Critical + three crit items = 150%), so it stops recommending crit.
 5. **F8** asks for items. Claude knows every recipe, components included (Steel Sigil =
-   Cloth Armor + Long Sword + Cloth Armor). If you have an augment that upgrades an item
-   (Upgrade Death's Dance), that item comes next in the advice until you own it. If your
+   Cloth Armor + Long Sword + Cloth Armor), and the stats and passives of every finished item
+   from Riot's data, so new or changed items (e.g. Hexoptics C44) are weighed like any other.
+   It also knows the item limits from the LoL wiki (one item per group: Black Cleaver and
+   Serylda's Grudge are both Fatality items), and advice the shop would refuse is left out.
+   If you have an augment that upgrades an item (Upgrade Death's Dance), that item comes
+   next in the advice until you own it. If your
    items, your augments and the enemies' items haven't changed since the last item advice,
    it shows that advice again without asking Claude. Claude also
    gets what you bought in the last 5 minutes and its own previous item advice, so it doesn't
-   tell you to sell the item it just had you buy.
+   tell you to sell the item it just had you buy. Buy something while Claude is still
+   thinking, and the advice leaves out what you just bought; press F8 again for advice on
+   your items as they are now (it doesn't show the old advice again).
 6. If you pick an augment that grants a random other augment (e.g. a roll into a random
    Prismatic), the coach saves a screenshot of the chat at the bottom left. With your next F7
    or F8, Claude reads which augment(s) you got (e.g. "Dual Wield", or both augments of
@@ -153,8 +168,8 @@ Update later with `git pull`.
 ## Settings (`config.json`)
 | Setting | Meaning |
 |---|---|
-| `overlay_anchor` | `top-left` (default, in the top left corner, level with the KDA on the right) or `top-right` (use `overlay_y` 46 to sit just below your KDA and FPS/ms) |
-| `overlay_x`, `overlay_y` | Distance from the screen edge and from the top. `overlay_y` is in pixels on a 1080p screen and scales with your resolution; higher = lower on your screen |
+| `overlay_anchor` | `top-center` (default, centred at the top of the screen), `top-left` (in the top left corner, level with the KDA on the right) or `top-right` (use `overlay_y` 46 to sit just below your KDA and FPS/ms) |
+| `overlay_x`, `overlay_y` | Distance from the screen edge (not used with `top-center`) and from the top. `overlay_y` is in pixels on a 1080p screen and scales with your resolution; higher = lower on your screen |
 | `overlay_width`, `font_size`, `overlay_opacity` | Size and transparency |
 | `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |
 | `effort` | `low` = fastest (default), `medium`/`high` = more thorough but slower |
@@ -182,7 +197,7 @@ Everything goes through your **Claude subscription**; no API key is needed. Acco
 Anthropic, `claude -p` counts towards your normal limits (5-hour window and weekly limit),
 shared with the Claude app. You can see your usage on claude.ai under Settings → Usage.
 
-- The fixed instructions, the item list and the kits of the 10 champions (about 15,000 tokens)
+- The fixed instructions, the item list and the kits of the 10 champions (about 20,000 tokens)
   are in one system prompt that stays the same for the whole game. Claude Code caches it, so
   each request only adds about 2,500 new tokens (game state + screenshot), plus about 500
   tokens of answer.

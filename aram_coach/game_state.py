@@ -84,9 +84,9 @@ class GameState:
             f"  spells: {', '.join(self.me.spells)}",
             f"  skill points: {' '.join(f'{k}{v}' for k, v in self.ability_levels.items()) or '?'}",
             f"  stats: {stats}",
-            "ALLIES:",
+            "ALLIES (your team):",
             *[f"  {p.line()}" for p in self.allies],
-            "ENEMIES:",
+            "ENEMIES (the other team, the only opponents):",
             *[f"  {p.line()}" for p in self.enemies],
         ]
         return "\n".join(lines)

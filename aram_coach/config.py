@@ -25,8 +25,8 @@ class Config:
     monitor: int = 1                     # 1 = primary monitor
 
     # Overlay
-    overlay_anchor: str = "top-left"     # top-left (mirrors the KDA in the top right) or top-right
-    overlay_x: int = 8                   # distance from the screen edge (pixels)
+    overlay_anchor: str = "top-center"   # top-center, top-left or top-right
+    overlay_x: int = 8                   # distance from the screen edge (pixels; not for top-center)
     overlay_y: int = 6                   # distance from the top, in pixels on a 1080p screen
                                          # (scales with your resolution); 6 = level with the KDA
     overlay_width: int = 400
@@ -34,7 +34,8 @@ class Config:
     font_size: int = 11
     collapse_after_respawn_s: float = 6.0
 
-    # Hotkeys (F1-F24). The coach only asks Claude when you press one of the first two.
+    # Hotkeys (F1-F24). Besides the game plan on the loading screen, the coach only asks
+    # Claude when you press one of the first two.
     hotkey_augments: str = "F7"          # read and rate the augment cards on screen
     hotkey_items: str = "F8"             # next items (accounts for your augments)
     hotkey_toggle: str = "F9"            # show/hide the overlay

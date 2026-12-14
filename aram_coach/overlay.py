@@ -75,7 +75,12 @@ class Overlay:
         self.status.pack(side="right")
         self.body = tk.Frame(self.panel, bg=BG)
         self.body.pack(fill="x")
-        self._hotkey_bar()
+        # Reminder of a choice screen you hid without picking: stays until you pick, also
+        # when the overlay shrinks after respawning. Packed only while there is one.
+        self.reminder = tk.Label(self.panel, text="", fg=WARN, bg=BG, font=self.f_bold,
+                                 anchor="w", justify="left",
+                                 wraplength=self.width - self.scale_px(16))
+        self.bar = self._hotkey_bar()
 
         self.visible = True
         self.advice: Advice | None = None
@@ -106,7 +111,7 @@ class Overlay:
         txt.pack(fill="both", expand=True)
         return txt
 
-    def _hotkey_bar(self) -> None:
+    def _hotkey_bar(self) -> tk.Frame:
         """Bottom line that always shows what the hotkeys do, e.g. 'F7 augments  F8 items  F9 hide'."""
         bar = tk.Frame(self.panel, bg=BG)
         bar.pack(fill="x", pady=(2, 0))
@@ -116,12 +121,16 @@ class Overlay:
                           (self.cfg.hotkey_toggle, "hide")):
             tk.Label(bar, text=key.upper(), fg=GOLD, bg=BG, font=f_key).pack(side="left")
             tk.Label(bar, text=what, fg=MUTED, bg=BG, font=self.f_small).pack(side="left", padx=(2, 8))
+        return bar
 
     def _position(self) -> str:
-        """'+x+y' from the settings: by default top right, just below KDA and FPS/ms."""
+        """'+x+y' from the settings: by default top centre of the screen."""
         screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         y = round(self.cfg.overlay_y * screen_h / 1080)
-        if self.cfg.overlay_anchor.lower() in ("top-left", "left", "linksboven"):
+        anchor = self.cfg.overlay_anchor.lower()
+        if anchor in ("top-center", "top-centre", "center", "centre", "midden", "middenboven"):
+            x = (screen_w - self.width) // 2
+        elif anchor in ("top-left", "left", "linksboven"):
             x = self.cfg.overlay_x
         else:
             x = screen_w - self.width - self.cfg.overlay_x
@@ -166,6 +175,14 @@ class Overlay:
         self.status.config(text=text, fg=color)
         self._fit()
 
+    def set_reminder(self, text: str | None) -> None:
+        if text:
+            self.reminder.config(text=text)
+            self.reminder.pack(fill="x", pady=(3, 0), before=self.bar)
+        else:
+            self.reminder.pack_forget()
+        self._fit()
+
     @staticmethod
     def _item_line(number: int, pick) -> list[tuple[str, str]]:
         if pick.name.lower() == "keep build":
@@ -186,7 +203,8 @@ class Overlay:
             self.last_items = list(advice.items)
         lines: list[list[tuple[str, str]]] = []
         if advice.cards_visible and advice.augments:
-            head = "STAT ANVIL" if advice.stat_anvils else "AUGMENTS"
+            head = ("STAT ANVIL" if advice.stat_anvils else
+                    "EMPOWER (extra pick)" if advice.empower else "AUGMENTS")
             lines.append([(f"{head}  (left → right)", "head")])
             best = advice.augments[0].name
             # Same order as on your screen (left -> right), colour = rating.

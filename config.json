@@ -2,7 +2,7 @@
   "claude_model": "sonnet",
   "effort": "low",
 
-  "overlay_anchor": "top-left",
+  "overlay_anchor": "top-center",
   "overlay_x": 8,
   "overlay_y": 6,
   "overlay_width": 400,

@@ -159,6 +159,41 @@ def format_modifiers(mods: dict[str, float]) -> str:
     return ", ".join(out)
 
 
+# -- item limits ----------------------------------------------------------------
+_ITEM = re.compile(r'^    \["(.+?)"\]\s*=\s*\{', flags=re.M)  # start of an item entry
+
+
+def parse_item_limits(lua: str) -> dict[str, list[str]]:
+    """{'Fatality': ['Black Cleaver', 'Last Whisper', "Lord Dominik's Regards", ...], ...}
+    from Module:ItemData/data: groups of which you can hold only one item (the shop refuses
+    a second). Only items on ARAM, only groups with at least two of them."""
+    groups: dict[str, list[str]] = {}
+    chunks = _ITEM.split(lua)
+    for name, body in zip(chunks[1::2], chunks[2::2]):
+        limit = re.search(r'\["itemlimit"\]\s*=\s*"([^"]+)"', body)
+        if limit and re.search(r'\["aram"\]\s*=\s*true', body):
+            groups.setdefault(limit.group(1), []).append(name)
+    return {g: sorted(items) for g, items in groups.items() if len(items) > 1}
+
+
+def item_limits(version: str) -> dict[str, list[str]]:
+    """parse_item_limits() for this patch (cached). An older cache, or empty, if the wiki
+    can't be reached."""
+    CACHE_DIR.mkdir(exist_ok=True)
+    cache = CACHE_DIR / f"item-limits-{version}.json"
+    if cache.exists():
+        return json.loads(cache.read_text("utf-8"))
+    try:
+        limits = parse_item_limits(_get_text(f"{WIKI}/Module:ItemData/data?action=raw"))
+    except Exception:
+        limits = {}
+    if not limits:
+        older = sorted(CACHE_DIR.glob("item-limits-*.json"))
+        return json.loads(older[-1].read_text("utf-8")) if older else {}
+    cache.write_text(json.dumps(limits, ensure_ascii=False), encoding="utf-8")
+    return limits
+
+
 # -- ARAM: Mayhem augments ------------------------------------------------------
 _AUGMENT = re.compile(r'^\t\["(.+?)"\]\s*=\s*\{', flags=re.M)  # start of an entry
 # * [[File:Pentakill HEAVY mayhem augment.png|40px|link=]]'''POWER:''' Your champion's ...

@@ -31,7 +31,37 @@ def is_aram_id(item_id: str) -> bool:
 
 
 COMPONENT = "[component] "
-ITEMS_CACHE = "v5"  # v5: components with their recipe too
+ITEMS_CACHE = "v6"  # v6: finished items with their stats and passives
+MAX_EFFECT_CHARS = 220  # per passive/active: the gist, not every number
+
+
+def _text(html: str) -> str:
+    return re.sub(r"\s+", " ", _clean(re.sub(r"<br\s*/?>", " ", html or ""))).strip()
+
+
+def describe(item: dict) -> str:
+    """'55 Attack Damage, 25% Critical Strike Chance. Magnification: Deal up to ...' from
+    the item's Data Dragon text. Many items have no short description at all (Hexoptics C44,
+    Immortal Shieldbow), and Claude may not know new or changed items: the real stats and
+    passives let it judge them like any other item."""
+    html = item.get("description") or ""
+    parts = []
+    m = re.search(r"<stats>(.*?)</stats>", html, re.S)
+    if m:
+        stats = [_text(s) for s in re.split(r"<br\s*/?>", m.group(1))]
+        if any(stats):
+            parts.append(", ".join(s for s in stats if s))
+        html = html[m.end():]
+    for e in re.finditer(r"<(passive|active)>(.*?)</\1>(.*?)(?=<(?:passive|active)>|</mainText>|$)",
+                         html, re.S):
+        name, effect = _text(e.group(2)).rstrip(":"), _text(e.group(3))
+        if len(effect) > MAX_EFFECT_CHARS:
+            effect = effect[:MAX_EFFECT_CHARS].rsplit(" ", 1)[0] + " ..."
+        if name:
+            parts.append(f"{name}{' (active)' if e.group(1) == 'active' else ''}: {effect}")
+    if not parts:
+        return _clean(item.get("plaintext", ""))
+    return ". ".join(p.rstrip(".") for p in parts)
 
 
 def item_names(lines: list[str]) -> set[str]:
@@ -68,7 +98,7 @@ def filter_items(item_json: dict) -> list[str]:
                 components[name] = (f"{COMPONENT}{name} ({total})"
                                     + (f" | from {recipe}" if recipe else ""))
             continue
-        desc = _clean(item.get("plaintext", ""))
+        desc = describe(item)
         label = " [start-item]" if total < 1000 and not is_boots else ""
         out[name] = (f"{name} ({total}){label}" + (f": {desc}" if desc else "")
                      + (f" | from {recipe}" if recipe else ""))

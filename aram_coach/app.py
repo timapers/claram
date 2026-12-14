@@ -1,7 +1,8 @@
 """Main program: reads the game, asks for advice when you press a hotkey, shows it in the overlay.
 
-The coach never asks Claude on its own: F7 rates the augment cards on screen, F8 gives the next
-items. Everything else (reading the game, following your augment clicks) runs locally.
+F7 rates the augment cards on screen, F8 gives the next items. On its own the coach only asks
+Claude once per game: the game plan on the loading screen.
+Everything else (reading the game, following your augment clicks) runs locally.
 """
 from __future__ import annotations
 
@@ -11,11 +12,12 @@ import queue
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from . import capture, game_state, wiki
-from .advisor import Advice, Advisor, AdviceError, ChatShot
-from .augment_tracker import HIDDEN, MAYBE, PICKED, REROLL, AugmentTracker, Card
+from .advisor import Advice, Advisor, AdviceError, ChatShot, allies_named
+from .augment_tracker import HIDDEN, MAYBE, PICKED, PROBABLE, REROLL, AugmentTracker, Card
 from .champions import Champions
 from .config import ROOT, Config, load_config
 from .gamelog import GameLog
@@ -56,8 +58,11 @@ class App:
         self.cfg = cfg
         self.ui: queue.Queue = queue.Queue()
         self.live = LiveClient(cfg.live_client_url)
-        self.worker = ThreadPoolExecutor(max_workers=1)
+        # Two: F7 may run next to the game plan (the only request without a hotkey).
+        self.worker = ThreadPoolExecutor(max_workers=2)
         self.call_lock = threading.Lock()
+        self.running_auto = False          # the request holding call_lock is the game plan
+        self.side_busy = False             # an F7 runs next to the game plan
         self.state: game_state.GameState | None = None
         self.in_game = False
         self.last_seen = 0.0
@@ -82,6 +87,7 @@ class App:
         self.checks = 0                    # click checks still running
         self.checks_done = threading.Condition(self.track_lock)
         self.bought: dict[str, float] = {}  # finished item -> game time it was bought
+        self.reminder_text: str | None = None  # 'augment not picked yet' line on the overlay
 
         # Reuse item advice as long as your items, augments and the enemies' items don't change.
         self.last_item_key: tuple | None = None
@@ -93,7 +99,10 @@ class App:
         self.champions = Champions(patch)
         augments = wiki.mayhem_augments(patch)
         log.info("%d augments with exact values from the LoL wiki", len(augments))
-        self.advisor = Advisor(cfg, items, patch, self.champions, augments, load_item_crit(patch))
+        limits = wiki.item_limits(patch)
+        log.info("%d item limit groups (one item per group, e.g. Fatality)", len(limits))
+        self.advisor = Advisor(cfg, items, patch, self.champions, augments, load_item_crit(patch),
+                               limits)
 
         make_dpi_aware()
         self.overlay = Overlay(cfg)
@@ -157,14 +166,30 @@ class App:
         self._log_changes(state)
 
         with self.track_lock:
-            if self.tracker.expire(now):
+            expired = self.tracker.expire(now)
+            if isinstance(expired, str):
+                log.info("Probable pick never confirmed nor undone: noted as %s", expired)
+                self.gamelog.event("pick", name=expired, augments=self.tracker.owned, via="timeout")
+            elif expired:
                 log.info("Augment choice open for a while without a pick: treated as deferred")
                 self.gamelog.event("choice_deferred", reason="open for a long time without a pick")
+            reminder = self.tracker.reminder()
+        self._show_reminder(reminder)
         if self.was_dead and not state.me.is_dead:
             self.post(self.overlay.root.after, int(self.cfg.collapse_after_respawn_s * 1000),
                       self._collapse_if_alive)
         self.was_dead = state.me.is_dead
         self._save_augments(state)
+
+    def _show_reminder(self, text: str | None) -> None:
+        """Keep the 'augment not picked yet' line on the overlay in step with the tracker
+        (checked every second; only redrawn when it changes)."""
+        if text == self.reminder_text:
+            return
+        self.reminder_text = text
+        if self.in_game:
+            self.gamelog.event("reminder", text=text or "")
+        self.post(self.overlay.set_reminder, text)
 
     def _log_changes(self, state: game_state.GameState) -> None:
         """Level-ups, items and deaths in the game log (to check afterwards, e.g. whether an
@@ -186,8 +211,9 @@ class App:
         return is_small(self.item_kinds, raw_item)
 
     def _item_key(self, state: game_state.GameState) -> tuple:
-        """Item advice depends on your items, your augments and the enemies' items."""
-        return (tuple(state.me.items), tuple(self.tracker.owned),
+        """Item advice depends on your items, your augments and the enemies' items (not on
+        the slots they are in: moving an item in the inventory changes nothing)."""
+        return (tuple(sorted(state.me.items)), tuple(self.tracker.owned),
                 tuple(tuple(sorted(p.items)) for p in state.enemies))
 
     def _collapse_if_alive(self) -> None:
@@ -283,6 +309,7 @@ class App:
             self.gamelog.event("game_end", kda=me.kda, level=me.level, items=me.items,
                                augments=self.tracker.owned)
         self.gamelog.end()
+        self._show_reminder(None)
         self.post(self.overlay.clear)
         self.post(self.overlay.set_title, None)
         self.post(self.overlay.set_status, "waiting for game")
@@ -294,10 +321,11 @@ class App:
         first augment rating at level 3 doesn't have to wait for that."""
         if not self.call_lock.acquire(blocking=False):
             return
+        self.running_auto = True
         log.info("Loading screen: asking for the game plan")
         self.gamelog.event("hotkey", request=PLAN, automatic=True)
         self.post(self.overlay.set_status, "game plan…", "busy")
-        self.worker.submit(self._advise, state, PLAN)
+        self.worker.submit(self._advise, state, PLAN, True)
 
     # -- advice (only on a hotkey) --------------------------------------------
     def request(self, kind: str) -> None:
@@ -320,7 +348,15 @@ class App:
                 self.post(self.overlay.show_advice, same)
                 self.post(self.overlay.set_status, "unchanged", "ok")
                 return
-        if not self.call_lock.acquire(blocking=False):
+        if self.side_busy or not self.call_lock.acquire(blocking=False):
+            if kind == AUGMENTS and self.running_auto and not self.side_busy:
+                # The game plan must not hold up an augment choice.
+                self.side_busy = True
+                log.info("F7 while the game plan is on its way: asking next to it")
+                self.gamelog.event("next_to_automatic", request=kind)
+                self.post(self.overlay.set_status, "thinking…", "busy")
+                self.worker.submit(self._advise, state, kind, False, False)
+                return
             # Not dropped: e.g. F7 again right after a reroll must rate the new card.
             self.queued = kind
             log.info("Still busy with the previous request: %s queued", kind)
@@ -329,6 +365,23 @@ class App:
             return
         self.post(self.overlay.set_status, "thinking…", "busy")
         self.worker.submit(self._advise, state, kind)
+
+    def _after_shopping(self, asked: game_state.GameState, advice: Advice) -> Advice:
+        """You shop while Claude thinks (the logs: Nashor's bought, then "finish now: Nashor's"
+        shown and shown again on F8). Leave out what you bought meanwhile; F8 asks again for
+        the items as they are now (Claude is only asked when you press a key)."""
+        now = self.state
+        if now is None:
+            return advice
+        bought = Counter(now.me.items) - Counter(asked.me.items)
+        if Counter(now.me.items) == Counter(asked.me.items):
+            return advice
+        log.info("Items changed while Claude thought (bought %s): advice is stale", list(bought))
+        self.gamelog.event("bought_while_thinking", bought=list(bought), items=now.me.items)
+        if not bought:
+            return advice
+        keep = [p for p in advice.items if p.sell or p.name not in bought]
+        return advice.model_copy(update={"items": keep})
 
     def _same_cards_as_rated(self) -> Advice | None:
         """The advice of the open choice screen if nothing changed since Claude read it: no
@@ -363,21 +416,24 @@ class App:
         with self.checks_done:
             self.checks_done.wait_for(lambda: self.checks == 0, timeout=CHECKS_WAIT_S)
 
-    def _advise(self, state, kind: str) -> None:
+    def _advise(self, state, kind: str, auto: bool = False, locked: bool = True) -> None:
+        """auto: the game plan (asked without a hotkey). locked: holds call_lock; an F7 next
+        to the game plan doesn't."""
         try:
-            self._advise_now(state, kind)
+            self._advise_now(state, kind, auto, locked)
         finally:
             if self.queued:
                 threading.Thread(target=self._run_queued, daemon=True).start()
 
-    def _advise_now(self, state, kind: str) -> None:
+    def _advise_now(self, state, kind: str, auto: bool = False, locked: bool = True) -> None:
         started = time.monotonic()
         strong_before = list(self.advisor.strong)
-        shot, screenshot = None, ""
+        shot, screenshot, shot_at = None, "", 0.0
         try:
             jpeg = None
             if kind == AUGMENTS:
                 self._wait_for_checks()
+                shot_at = time.monotonic()
                 shot = capture.grab_center(self.cfg.monitor)
                 with self.track_lock:
                     self.armed, self.pending_clicks = True, []
@@ -393,7 +449,8 @@ class App:
                            if self.tracker.is_open() and jpeg and r.advice is not None else {})
                 chat, self.pending_chat = self.pending_chat, None
             # Fresh state right before the request (items/gold may have changed).
-            advice: Advice = self.advisor.advise(self.state or state, jpeg,
+            asked = self.state or state
+            advice: Advice = self.advisor.advise(asked, jpeg,
                                                  self.tracker.owned_for_advice(), rerolled, chat,
                                                  plan=kind == PLAN, bought=dict(self.bought),
                                                  earlier=earlier)
@@ -409,7 +466,11 @@ class App:
             self._advice_failed("error, see log")
             return
         finally:
-            self.call_lock.release()
+            if locked:
+                self.running_auto = False
+                self.call_lock.release()
+            else:
+                self.side_busy = False
 
         took = time.monotonic() - started
         u = self.advisor.last_usage
@@ -423,6 +484,10 @@ class App:
                            rerolled=rerolled, with_chat=bool(chat),
                            question=self.advisor.last_request, answer=self.advisor.last_answer,
                            tokens=u)
+        named = allies_named(advice, asked)
+        if named:
+            log.warning("Advice names an ally in its reasons: %s", named)
+            self.gamelog.event("ally_named", reasons=named)
         if self.advisor.strong != strong_before:
             # Asked once per game: what a reroll or a later screen can bring.
             self.gamelog.event("augment_pool", strong=self.advisor.strong)
@@ -431,9 +496,20 @@ class App:
         prefix = f"✓ {gained} · " if gained else ""
 
         if kind in (ITEMS, PLAN):
-            # F8 shows the game plan again as long as your items haven't changed.
-            self.last_item_key = self._item_key(self.state or state)
+            # F8 shows the game plan again as long as your items haven't changed: the items
+            # Claude was asked about, not those of now (bought while it thought = stale advice).
+            self.last_item_key = self._item_key(asked)
             self.last_item_advice = advice
+            if kind == ITEMS:
+                advice = self._after_shopping(asked, advice)
+            with self.track_lock:
+                rating = self.side_busy or self.armed or self.tracker.is_open()
+            if auto and rating:
+                # The augment ratings stay on screen: the game plan waits under F8.
+                log.info("Automatic %s advice ready, kept for F8 (augment choice on screen)", kind)
+                if not self.side_busy:
+                    self.post(self.overlay.set_status, f"{kind} ready · {self.cfg.hotkey_items}", "ok")
+                return
             self.post(self.overlay.show_advice, advice)
             self.post(self.overlay.set_status,
                       f"game plan · {took:.0f}s" if kind == PLAN else f"{prefix}{took:.0f}s", "ok")
@@ -452,6 +528,18 @@ class App:
             self.gamelog.event("stat_anvils", cards=[p.name for p in advice.augments])
             self.post(self.overlay.show_advice, advice)
             self.post(self.overlay.set_status, f"{prefix}stat anvil · {took:.0f}s", "ok")
+            return
+        with self.track_lock:
+            gone = self.tracker.round is None and self.tracker.picked_at > shot_at
+            if gone:
+                self.armed, self.pending_clicks = False, []
+        if gone:
+            # From a real game: F7 twice, then Big Shot picked; the second rating came after
+            # the pick, followed the closed screen again and took a click on the map for a
+            # pick of Symphony of War. This screenshot is of a screen you already picked from.
+            log.info("Rating of a screen picked from while Claude thought: not followed again")
+            self.gamelog.event("rated_after_pick", cards=[p.name for p in advice.augments])
+            self.post(self.overlay.set_status, f"✓ {self.tracker.owned[-1]} (already picked)", "ok")
             return
         names = [p.name for p in advice.augments]
         # Rating the same screen again (after a reroll, or the hidden screen you reopened)
@@ -494,7 +582,8 @@ class App:
             rerolled = set(r.rerolled) if r is not None and same_screen else set()
             if r is not None and same_screen:
                 level = r.level
-            self.tracker.open_round(level, cards, shot, advice.cards_top, advice.cards_bottom, advice)
+            self.tracker.open_round(level, cards, shot, advice.cards_top, advice.cards_bottom, advice,
+                                    empower=advice.empower)
             if self.tracker.round is not None:
                 # What the screenshot shows (greyed-out reroll buttons) plus what we saw happen.
                 by_x = sorted(advice.augments, key=lambda p: p.x)
@@ -518,14 +607,15 @@ class App:
                                     "changes": self.tracker.last_changes,
                                     "rerolled": button in self.tracker.round.rerolled})
                     continue
-                res, c = self.tracker.classify(None, now, idx)
+                res, c = self.tracker.classify(None, now, idx,
+                                               self.tracker.near_reroll_buttons(x, y))
                 checked.append({"click": [x, y], "card": idx, "changes": self.tracker.last_changes,
                                 "result": res})
                 if res == MAYBE:
                     self.tracker.mark_maybe(c)
                     result, card = MAYBE, c
                     continue
-                if res in (PICKED, HIDDEN):
+                if res in (PICKED, HIDDEN, PROBABLE):
                     result, card = res, c
                     break
                 if res == REROLL:
@@ -540,9 +630,12 @@ class App:
                 for c in self.tracker.round.cards],
                 top=self.tracker.round.top, bottom=self.tracker.round.bottom,
                 clicks_while_thinking=checked, result=result,
-                rerolled=sorted(self.tracker.round.rerolled))
+                rerolled=sorted(self.tracker.round.rerolled), empower=advice.empower)
             if result == PICKED:
                 self._announce_pick(self.tracker.record_pick(card))
+            elif result == PROBABLE:
+                self._announce_pick(self.tracker.record_probable())
+                result = PICKED
             elif result == HIDDEN:
                 self._announce_hidden()
             elif result == REROLL and not clicks:
@@ -615,7 +708,8 @@ class App:
                                name=self.tracker.round.cards[button].name)
             log.info("Click at %d,%d: reroll button of card %d", x, y, button + 1)
             return self._resolve_reroll, (button, before)
-        return self._resolve_click, (self._card_clicked(x, y), before)
+        return self._resolve_click, (self._card_clicked(x, y), before,
+                                     self.tracker.near_reroll_buttons(x, y))
 
     def _card_clicked(self, x: int, y: int) -> int | None:
         idx = self.tracker.card_at(x, y)
@@ -651,7 +745,7 @@ class App:
         except Exception:
             log.exception("Error while recognizing your reroll")
 
-    def _resolve_click(self, idx: int | None, before) -> None:
+    def _resolve_click(self, idx: int | None, before, may_reroll: bool = True) -> None:
         try:
             result, card, name, maybe = None, None, None, None
             for delay in (0.8, 0.9, 1.2):  # animations (e.g. a card flipping): look up to 3 times
@@ -661,7 +755,7 @@ class App:
                     # Another click (checked at the same time) may have closed the screen.
                     if not self.tracker.is_open():
                         return
-                    result, card = self.tracker.classify(before, after, idx)
+                    result, card = self.tracker.classify(before, after, idx, may_reroll)
                     log.info("Click %s: change per card %s -> %s",
                              f"on card {idx + 1}" if idx is not None else "next to the cards",
                              self.tracker.last_changes, result or "nothing")
@@ -675,6 +769,8 @@ class App:
                             name = self.tracker.round.cards[card].name
                     elif result == PICKED:
                         name = self.tracker.record_pick(card)
+                    elif result == PROBABLE:
+                        name, result = self.tracker.record_probable(), PICKED
                     elif result == HIDDEN:
                         self._announce_hidden()
                     elif result == REROLL:

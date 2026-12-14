@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from dataclasses import dataclass
@@ -57,6 +58,7 @@ class Advice(BaseModel):
     items: list[ItemPick]
     gained_augments: list[str] = []  # augments the chat says the player got / has chosen
     stat_anvils: bool = False  # the cards are Stat Anvil shards, not augments
+    empower: bool = False      # an extra screen of ability Empower cards (HEAVY, POWER, ...)
     skill_order: str = ""     # game plan only: which abilities to max, first points
     strong_augments: list[str] = []  # once per game: the augments in the pool strong for you
     _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
@@ -109,11 +111,12 @@ SCHEMA = {
         },
         "gained_augments": {"type": "array", "items": {"type": "string"}},
         "stat_anvils": {"type": "boolean"},
+        "empower": {"type": "boolean"},
         "skill_order": {"type": "string"},
         "strong_augments": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augments",
-                 "stat_anvils", "skill_order", "strong_augments"],
+                 "stat_anvils", "empower", "skill_order", "strong_augments"],
     "additionalProperties": False,
 }
 
@@ -189,6 +192,14 @@ two). Each augment once. Otherwise an empty list.
 "Stat Anvil" under the name, a single stat like "+20% Omnivamp") instead of augments. \
 Rate them the same way (they are not augments and don't count as an augment pick). \
 Otherwise false.
+- empower: true if the cards are ability Empower cards: a name in capitals (HEAVY = Q, \
+POWER = W, THRASH = E, DOOM = R, the Pentakill augments), the text "Empower <ability \
+name>!" and the ability's key under the icon (it follows the player's keyboard: [A] and \
+[Z] are Q and W on AZERTY). An extra screen besides the 4 augment screens; it doesn't \
+fill an augment slot. Rate the cards like augments (which ability gains most from 20 \
+ability haste and 10% more damage, healing and shielding; check which abilities already \
+have such an augment) and fill each card's effect, e.g. "Q Dark Sphere: +20 ability \
+haste, +10% damage". Otherwise false.
 - items: (only when asked) the next 3 items in buy order, taking into account what the \
 player already has, their augments and the enemies (e.g. anti-heal against lots of \
 healing, armor against lots of AD, MR against lots of AP, tenacity against lots of CC). \
@@ -241,6 +252,9 @@ the build is clearly wrong for this game; then say why in the reason.
 "synergy with your on-hit", "reroll: Gold has many for you").
 - reason for items: English, at most 10 words: why, or in which situation (e.g. "first: \
 anti-heal vs Soraka and Vlad", "if Zed keeps snowballing", "later, more teamfight burst").
+- In reasons, only champions under ENEMIES are opponents ("vs X", "shreds X", "X's burst"): \
+never name an ally as a target or threat (e.g. a Dr. Mundo on your team is no reason for \
+Blade of The Ruined King).
 
 Rules
 - You give a rating; the player decides.
@@ -302,7 +316,8 @@ def _augment_list(augments: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _build_system(items: list[str], patch: str, augments: dict[str, str] | None = None) -> str:
+def _build_system(items: list[str], patch: str, augments: dict[str, str] | None = None,
+                  limits: dict[str, list[str]] | None = None) -> str:
     finished = [line for line in items if not line.startswith(COMPONENT)]
     components = [line[len(COMPONENT):].replace(" | from ", " = ")
                   for line in items if line.startswith(COMPONENT)]
@@ -310,6 +325,12 @@ def _build_system(items: list[str], patch: str, augments: dict[str, str] | None 
     text = f"{SYSTEM_PROMPT}\nAll finished items on ARAM (patch {patch}), price and recipe:\n{item_block}"
     if components:
         text += "\n\nComponents (price = recipe): " + ", ".join(components)
+    if limits:
+        text += ("\n\nItem limits: the player can hold only ONE item of each group below (the "
+                 "shop refuses a second one; a component counts too, unless it builds into the "
+                 "item). Never advise an item of a group the player already holds an item of, "
+                 "unless that same advice sells the held one; never advise two items of one "
+                 "group:\n" + "\n".join(f"- {g}: {', '.join(names)}" for g, names in sorted(limits.items())))
     if augments:
         text += ("\n\nAll ARAM: Mayhem augments with their exact values (LoL wiki; tier S = "
                  "Silver, G = Gold, P = Prismatic, H = headliner; \"X to Y\" = grows with level; "
@@ -366,19 +387,22 @@ def _image(jpeg: bytes) -> dict:
 
 class Advisor:
     def __init__(self, cfg: Config, items: list[str], patch: str, champions: Champions | None = None,
-                 augments: dict[str, str] | None = None, item_crit: dict[str, float] | None = None):
+                 augments: dict[str, str] | None = None, item_crit: dict[str, float] | None = None,
+                 item_limits: dict[str, list[str]] | None = None):
         self.cfg = cfg
         self.item_crit = item_crit or {}  # item name -> crit chance (0.25 = 25%)
-        self.system = _build_system(items, patch, augments)
+        # item name -> its limit group (only one item per group, e.g. Fatality)
+        self.limit_of = {n: g for g, names in (item_limits or {}).items() for n in names}
+        self.system = _build_system(items, patch, augments, item_limits)
         self.book = AugmentBook(augments)
         self.allowed = item_names(items)  # empty = no list (offline): don't filter
         self.recipes = Recipes(items)
         self.champions = champions
         self._kits_key: tuple[str, ...] = ()
         self._kits_text = ""
-        self.last_usage: dict = {}
-        self.last_request = ""      # the text of the last question (for the game log)
-        self.last_answer: dict = {}  # Claude's answer before any clean-up (for the game log)
+        # Per thread: F7 may run while the game plan is still on its way, and each writes
+        # its own question and answer to the game log.
+        self._call = threading.local()
         self.last_items: tuple[float, str] | None = None  # (game time, previous item advice)
         # The augments of the pool that are strong for you this game (asked once per game).
         self.strong: list[str] = []
@@ -438,6 +462,15 @@ class Advisor:
             lines.append(f"Your previous item advice ({_clock(state.game_time - t)} ago): {text}")
         return "\n".join(lines)
 
+    # The last question, Claude's answer before any clean-up, and the token usage, of the
+    # request made in this thread (for the game log).
+    last_request = property(lambda self: getattr(self._call, "request", ""),
+                            lambda self, v: setattr(self._call, "request", v))
+    last_answer = property(lambda self: getattr(self._call, "answer", {}),
+                           lambda self, v: setattr(self._call, "answer", v))
+    last_usage = property(lambda self: getattr(self._call, "usage", {}),
+                          lambda self, v: setattr(self._call, "usage", v))
+
     def kits_text(self, state: GameState) -> str:
         """Kits of all 10 champions; stays the same for the whole game (so it can be cached)."""
         names = (state.me.champion, *[p.champion for p in state.allies], *[p.champion for p in state.enemies])
@@ -495,9 +528,22 @@ class Advisor:
             if crit:
                 augs.append((name, crit))
         total = sum(c for _, c in items) + sum(c for _, c in augs)
+        shown = float(state.stats.get("critChance") or 0.0)
+        parts = ", ".join(f"{n} {c:.0%}" for n, c in items + augs)
+        if shown > total + 0.02 and (shown >= 0.75 or augs):
+            # The game counts crit we don't know of (an augment whose pick was missed, or a
+            # champion passive): the game's number is the floor, at 100% the real total may be
+            # higher.
+            source = (f"the items and augments listed give only {total:.0%} ({parts or 'none'}); "
+                      f"the other {shown - total:.0%}+ comes from something not listed (an augment "
+                      "missing from the list, or the champion's passive)")
+            if shown >= 1.0 - 1e-6:
+                return (f"Crit: the game shows 100%, the cap; {source}. So at least at the cap: "
+                        "more crit adds nothing, and an item bought mostly for crit can be swapped.")
+            return (f"Crit: {shown:.0%} as the game shows it; {source}. {1 - shown:.0%} below the "
+                    "100% cap: only that much more crit is useful.")
         if not total or (not augs and total < 0.75):
             return ""
-        parts = ", ".join(f"{n} {c:.0%}" for n, c in items + augs)
         if total > 1.0 + 1e-6:
             verdict = (f"the cap is 100%, so {total - 1:.0%} is WASTED: more crit adds nothing, "
                        "and an item bought mostly for crit can be swapped")
@@ -506,6 +552,49 @@ class Advisor:
         else:
             verdict = f"{1 - total:.0%} below the 100% cap: only that much more crit is useful"
         return f"Crit: {total:.0%} in total ({parts}); {verdict}."
+
+    def limits_text(self, state: GameState) -> str:
+        """Which limit groups the player's items already fill (e.g. Black Cleaver: no
+        Serylda's Grudge). Empty if none."""
+        held = []
+        for item in dict.fromkeys(state.me.items):
+            group = self.limit_of.get(item)
+            if not group:
+                continue
+            upgrades = set(self.recipes.built_from(item))
+            others = [n for n, g in self.limit_of.items()
+                      if g == group and n != item and n not in upgrades and n in self.recipes.finished]
+            if others:
+                held.append(f"{item} ({group}: no {', '.join(sorted(others))}"
+                            + (f"; it can still become {', '.join(sorted(upgrades))}" if upgrades else "")
+                            + ")")
+        if not held:
+            return ""
+        return ("Item limits the player's items already fill (only one item per group; to get "
+                "another one of a group, the held one must be sold in the same advice): "
+                + "; ".join(held) + ".")
+
+    def _limit_conflicts(self, advice: Advice, state: GameState) -> list[str]:
+        """Advised items the shop would refuse: a second item of a limit group (Black
+        Cleaver held -> no Serylda's Grudge), unless the advice sells the held one, or the held
+        one is a component that builds into it."""
+        sold = {s.strip().lower() for p in advice.items for s in re.split(r",| and ", p.sell) if s.strip()}
+        taken: dict[str, str] = {}  # group -> item already held or advised
+        for item in state.me.items:
+            group = self.limit_of.get(item)
+            if group and item.lower() not in sold:
+                taken.setdefault(group, item)
+        bad = []
+        for pick in advice.items:
+            group = self.limit_of.get(pick.name)
+            if not group:
+                continue
+            holder = taken.get(group)
+            if holder and holder != pick.name and pick.name not in self.recipes.built_from(holder):
+                bad.append(f"{pick.name} (holds {holder})")
+                continue
+            taken[group] = pick.name
+        return bad
 
     def _user_content(self, state: GameState, screenshot: bytes | None,
                       owned: list[str] | None = None,
@@ -518,6 +607,9 @@ class Advisor:
         if crit:
             parts.append(crit)
         if not screenshot and not plan:
+            limits = self.limits_text(state)
+            if limits:
+                parts.append(limits)
             history = self.history_text(state, bought)
             if history:
                 parts.append(history)
@@ -631,6 +723,13 @@ class Advisor:
             if dropped:
                 log.warning("Advice named items that don't exist on ARAM, left out: %s", dropped)
                 advice.items = [p for p in advice.items if p.name not in dropped]
+        if self.limit_of and advice.items:
+            refused = self._limit_conflicts(advice, state)
+            if refused:
+                log.warning("Advice named items the shop would refuse (item limit), left out: %s",
+                            refused)
+                names = {r.split(" (holds ")[0] for r in refused}
+                advice.items = [p for p in advice.items if p.name not in names]
         advice.items = advice.items[:4 if plan else 3]
         for i, pick in enumerate(advice.items):
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
@@ -640,7 +739,7 @@ class Advisor:
         advice.gained_augments = list(dict.fromkeys(
             n.strip() for n in advice.gained_augments if n.strip()))[:3] if chat else []
         if not screenshot or plan:
-            advice.stat_anvils = False
+            advice.stat_anvils = advice.empower = False
         if advice.items and (screenshot is None or plan):
             self.last_items = (state.game_time, ", ".join(
                 f"{p.name} (sell {p.sell})" if p.sell else p.name for p in advice.items))
@@ -736,6 +835,20 @@ class Advisor:
 def _ordinal(n: int) -> str:
     suffix = {1: "st", 2: "nd", 3: "rd"}.get(n, "th")
     return f"{n}{suffix}"
+
+
+def allies_named(advice: Advice, state: GameState) -> list[str]:
+    """Reasons that name an ally (e.g. "shreds Mundo, Poppy" with Dr. Mundo on your team):
+    usually Claude took the ally for an enemy. Only for the game log, to see how often."""
+    enemy_words = {w.lower() for p in state.enemies for w in re.findall(r"[\w']+", p.champion)}
+    found = []
+    for p in state.allies:
+        words = [w for w in re.findall(r"[\w']+", p.champion)
+                 if len(w) >= 4 and w.lower() not in enemy_words]
+        for pick in [*advice.items, *advice.augments]:
+            if any(re.search(rf"\b{re.escape(w)}\b", pick.reason, re.I) for w in words):
+                found.append(f"{pick.name}: {pick.reason}")
+    return found
 
 
 def _keep_ratings(advice: Advice, earlier: dict[str, tuple[str, str]]) -> None:

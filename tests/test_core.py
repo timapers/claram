@@ -1,3 +1,4 @@
+import time
 import sys
 from pathlib import Path
 
@@ -47,6 +48,71 @@ def test_parse_spectator_returns_none():
 
 def test_find_augment_fields():
     assert game_state.find_augment_fields({"a": [{"Augments": []}]}) == ["a[0].Augments"]
+
+
+LIMITS = {"Fatality": ["Black Cleaver", "Last Whisper", "Lord Dominik's Regards", "Serylda's Grudge"],
+          "Lifeline": ["Maw of Malmortius", "Sterak's Gage"]}
+LIMIT_ITEMS = ["Black Cleaver (3000) | from Phage + Kindlegem + Pickaxe",
+               "Death's Dance (3300) | from Pickaxe + Chain Vest",
+               "Lord Dominik's Regards (3100) | from Last Whisper + B. F. Sword",
+               "Maw of Malmortius (3100) | from Hexdrinker + Caulfield's Warhammer",
+               "Serylda's Grudge (3000) | from Last Whisper + Caulfield's Warhammer",
+               "Sterak's Gage (3200) | from Giant's Belt + Tunneler",
+               "[component] Last Whisper (1450) | from Long Sword + Pickaxe"]
+
+
+def test_item_limits_from_the_wiki():
+    from aram_coach.wiki import parse_item_limits
+    lua = ('return {\n    ["Black Cleaver"] = {\n        ["itemlimit"] = "Fatality",\n'
+           '        ["modes"] = {\n            ["aram"] = true,\n        },\n    },\n'
+           '    ["Last Whisper"] = {\n        ["itemlimit"] = "Fatality",\n'
+           '        ["modes"] = {\n            ["aram"] = true,\n        },\n    },\n'
+           '    ["Void Immolation"] = {\n        ["itemlimit"] = "Immolate",\n'
+           '        ["modes"] = {\n            ["aram"] = false,\n        },\n    },\n'
+           '    ["Momentum Item"] = {\n        ["itemlimit"] = "Momentum",\n'
+           '        ["modes"] = {\n            ["aram"] = true,\n        },\n    },\n}')
+    assert parse_item_limits(lua) == {"Fatality": ["Black Cleaver", "Last Whisper"]}
+
+
+def test_advice_never_asks_for_a_second_item_of_a_limit_group():
+    """Naafiri game: Black Cleaver built, then Serylda's Grudge advised three times, which the
+    shop refused (both are Fatality items)."""
+    from aram_coach.advisor import ItemPick
+    adv = Advisor(Config(dry_run=True), LIMIT_ITEMS, "?", item_limits=LIMITS)
+    assert "- Fatality: Black Cleaver, Last Whisper" in adv.system
+    state = make_state()
+    state.me.items = ["Eclipse", "Plated Steelcaps", "Black Cleaver"]
+    text = adv.limits_text(state)
+    assert "Black Cleaver (Fatality: no Lord Dominik's Regards, Serylda's Grudge)" in text
+    advice = Advice(cards_visible=False, augments=[], items=[
+        ItemPick(name="Serylda's Grudge", reason="armor pen"),
+        ItemPick(name="Maw of Malmortius", reason="vs Brand"),
+        ItemPick(name="Sterak's Gage", reason="second Lifeline")])
+    assert adv._limit_conflicts(advice, state) == ["Serylda's Grudge (holds Black Cleaver)",
+                                                   "Sterak's Gage (holds Maw of Malmortius)"]
+    advice.items[0].sell = "Black Cleaver"                              # swap: allowed
+    assert adv._limit_conflicts(advice, state) == ["Sterak's Gage (holds Maw of Malmortius)"]
+    # A held component that builds into the advised item is fine.
+    state.me.items = ["Last Whisper"]
+    advice = Advice(cards_visible=False, augments=[], items=[ItemPick(name="Serylda's Grudge", reason="")])
+    assert adv._limit_conflicts(advice, state) == []
+    assert "it can still become Lord Dominik's Regards, Serylda's Grudge" in adv.limits_text(state)
+
+
+def test_finished_items_carry_stats_and_passives():
+    from aram_coach.items import describe
+    hexoptics = {"plaintext": "", "description":
+                 "<mainText><stats><attention>55</attention> Attack Damage<br><attention>25%</attention>"
+                 " Critical Strike Chance</stats><br><br><passive>Magnification</passive><br>Deal up "
+                 "to 10% increased damage with Attacks.<br><br><passive>Arcane Aim:</passive><br>Gain "
+                 "100 additional attack range. </mainText>"}
+    assert describe(hexoptics) == ("55 Attack Damage, 25% Critical Strike Chance. Magnification: "
+                                   "Deal up to 10% increased damage with Attacks. Arcane Aim: Gain "
+                                   "100 additional attack range")
+    zhonya = {"description": "<mainText><stats><attention>105</attention> Ability Power</stats>"
+                             "<br><br><active>Time Stop</active><br>Enter Stasis.</mainText>"}
+    assert describe(zhonya) == "105 Ability Power. Time Stop (active): Enter Stasis"
+    assert describe({"plaintext": "Slows", "description": ""}) == "Slows"
 
 
 def test_filter_items():
@@ -198,6 +264,22 @@ def test_long_open_round_is_deferred_not_picked():
     t, _ = make_tracker()
     assert t.expire(t.round.opened_at + 1000)
     assert t.owned == [] and t.is_hidden()
+
+
+def test_reminder_while_choice_hidden_until_picked():
+    t, shot = make_tracker()
+    assert t.reminder() is None                                         # open: no reminder
+    t.hide()
+    assert t.reminder() == "⚠ Level 7 augment not picked yet?"
+    t.reopen()
+    assert t.reminder() is None
+    t.hide()
+    t.record_pick(0)
+    assert t.reminder() is None                                         # picked: gone
+    # F7 pressed at level 12 for the level 11 screen: named after the screen.
+    t.open_round(12, [Card("A", 0.3), Card("B", 0.5)], shot)
+    t.hide()
+    assert t.reminder() == "⚠ Level 11 augment not picked yet?"
 
 
 def test_card_at_uses_card_edges_from_screenshot():
@@ -499,6 +581,23 @@ def test_crit_above_the_cap_is_shown():
     assert adv.crit_text(state, []) == ""                               # 25% from items only: noise
 
 
+def test_crit_the_game_shows_beats_a_lower_own_count():
+    """From a real game (Caitlyn): It's Critical was picked but not recognized. Items gave 75%,
+    the game showed 1.00, and the question said '25% below the cap' -> Collector advised."""
+    adv = Advisor(Config(dry_run=True), [], "?",
+                  item_crit={"Immortal Shieldbow": 0.25, "Essence Reaver": 0.25, "Infinity Edge": 0.25})
+    state = make_state()
+    state.me.items = ["Immortal Shieldbow", "Essence Reaver", "Berserker's Greaves", "Infinity Edge"]
+    state.stats["critChance"] = 1.0
+    text = adv.crit_text(state, [])
+    assert "the game shows 100%" in text and "give only 75%" in text and "below the" not in text
+    state.stats["critChance"] = 0.75                                    # matches: the normal text
+    assert "25% below the 100% cap" in adv.crit_text(state, [])
+    state.stats["critChance"] = 0.3                                     # little crit: no line
+    state.me.items = []
+    assert adv.crit_text(state, []) == ""
+
+
 def test_game_plan_on_the_loading_screen():
     adv = Advisor(Config(dry_run=True), [], "?")
     state = make_state(level=1, game_time=0.0)
@@ -559,6 +658,30 @@ def test_probable_pick_is_confirmed_through_the_chat():
     # The chat says what was chosen (an ally's line would not name these cards).
     assert t.confirm_from_chat(["Wooglet's Witchcap"]) is None
     assert t.confirm_from_chat(["c"]) == 2
+
+
+def test_screen_gone_after_a_probable_pick_is_that_pick():
+    """Caitlyn game: It's Critical clicked while dead ([0.41, 0.34, 0.25]: probable), the chat
+    did not say it, the next clicks found the cards gone, and the choice counted as deferred
+    for 8 minutes while the augment worked (the advice saw 75% crit instead of 125%)."""
+    from aram_coach.augment_tracker import PROBABLE
+    t, shot = make_tracker()
+    t.mark_maybe(2)
+    gone = thumb(Image.new("RGB", (W, H), (90, 90, 90)))                # grey death screen
+    assert t.classify(gone, gone, 0) == (PROBABLE, 2)                    # click where a card was
+    assert t.record_probable() == "C (probably)" and t.owned == ["C (probably)"]
+    assert t.round is None and t.reminder() is None
+    # Without a click: the screen closes all the way (e.g. respawn) -> the same.
+    t, shot = make_tracker()
+    t.mark_maybe(0)
+    assert t.classify(shot.thumb(), thumb(screen([4, 5, 6], (200, 30, 30))), None) == (PROBABLE, 0)
+    # ...and a probable pick left alone counts once the screen times out.
+    t, _ = make_tracker()
+    t.mark_maybe(1)
+    assert t.expire(t.round.opened_at + 1000) == "B (probably)"
+    # Without a probable pick the cards being gone is a hidden screen, as before.
+    t, shot = make_tracker()
+    assert t.classify(shot.thumb(), thumb(screen([4, 5, 6], (200, 30, 30))), None) == (HIDDEN, None)
 
 
 def test_new_screen_after_a_probable_pick_notes_that_card():
@@ -677,6 +800,7 @@ def _bare_app(tracker):
     a.cfg, a.ui, a.state = Config(dry_run=True), _queue.Queue(), make_state()
     a.tracker, a.track_lock = tracker, _threading.RLock()
     a.checks, a.armed, a.queued = 0, False, None
+    a.running_auto, a.side_busy = False, False
     a.call_lock = _threading.Lock()
     a.last_item_advice, a.last_item_key = None, None
     a.overlay = type("O", (), {"show_advice": None, "set_status": None})()
@@ -777,3 +901,144 @@ def test_card_keeps_its_rating_after_a_reroll_next_to_it():
     assert (b.rating, b.reason) == ("good", "keeps Q poke going")
     assert [p.rating for p in a.augments] == ["good", "good", "bad"]    # best first again
     assert "Rated before" not in adv._user_content(make_state(), b"j", [])[-1]["text"]
+
+
+def test_items_bought_while_claude_thinks_make_the_advice_stale():
+    """Kai'Sa game: Nashor's Tooth bought while Claude thought. The advice said "finish now:
+    Nashor's Tooth" and F8 showed it again three times."""
+    from aram_coach import app as app_mod
+    t, _ = make_tracker()
+    a, events, submitted = _bare_app(t)
+    asked = make_state(dead=True)
+    asked.me.items = ["Guinsoo's Rageblade", "Blasting Wand"]
+    advice = Advisor(Config(dry_run=True), [], "?").advise(asked, None, [])
+    first = advice.items[0].name
+    a.state = make_state(dead=True)
+    a.state.me.items = ["Guinsoo's Rageblade", first]
+    shown = a._after_shopping(asked, advice)
+    assert first not in [p.name for p in shown.items] and len(advice.items) == 3
+    # Claude is only asked on a key: nothing asked again by itself.
+    assert events[-1] == "bought_while_thinking" and a.queued is None and not submitted
+    # The advice belongs to the items Claude was asked about: F8 now asks again.
+    a.last_item_key, a.last_item_advice = a._item_key(asked), advice
+    a.request(app_mod.ITEMS)
+    assert "advice_reused" not in events and len(submitted) == 1
+    # Only moved to another slot: the same items, the advice still holds.
+    a.call_lock.release()
+    a.last_item_key = a._item_key(a.state)
+    a.state.me.items = list(reversed(a.state.me.items))
+    a.request(app_mod.ITEMS)
+    assert events[-1] == "advice_reused" and len(submitted) == 1
+    # Nothing changed while thinking: the advice stays as it is.
+    assert a._after_shopping(a.state, advice) is advice
+
+
+def test_reasons_that_name_an_ally_are_noticed():
+    """Vayne game: "shreds Mundo, Poppy, Wukong" with Dr. Mundo on her own team."""
+    from aram_coach.advisor import allies_named
+    state = make_state()
+    assert "ALLIES (your team)" in state.summary()
+    advice = Advisor(Config(dry_run=True), [], "?").advise(state, None, [])
+    assert allies_named(advice, state) == []
+    advice.items[0].reason = "shreds Garen and Zed"
+    assert allies_named(advice, state) == [f"{advice.items[0].name}: shreds Garen and Zed"]
+
+
+def test_empower_pick_fills_no_augment_slot():
+    """Syndra game: right after Erosion at level 3 an extra screen HEAVY / POWER / THRASH
+    (Empower Q / W / E), and at level 18 one more, hidden without a recognized pick: the
+    reminder said "Level 15 augment not picked yet?"."""
+    t = AugmentTracker()
+    _, shot = make_tracker()
+    t.open_round(3, [Card("Erosion", 0.3), Card("Blue Barrier", 0.5)], shot)
+    t.record_pick(0)
+    t.open_round(3, [Card("HEAVY", 0.3), Card("POWER", 0.5), Card("THRASH", 0.7)], shot,
+                 empower=True)
+    t.record_pick(0)
+    assert t.owned == ["Erosion", "HEAVY"]
+    # Level 18: an Empower screen hidden without a pick says so, not "level 15 augment".
+    t.open_round(18, [Card("POWER", 0.3), Card("THRASH", 0.5), Card("DOOM", 0.7)], shot,
+                 empower=True)
+    t.hide()
+    assert t.reminder() == "⚠ Empower (POWER/THRASH/DOOM) not picked yet?"
+    assert "empower" in SCHEMA["required"]
+    a = Advisor(Config(dry_run=True), [], "?").advise(make_state(), None, [])
+    assert not a.empower
+
+
+def test_f7_does_not_wait_for_the_game_plan():
+    """Cho'Gath game: the coach found the game late, and F7 at level 3 waited for the game
+    plan (13 s)."""
+    from aram_coach import app as app_mod
+    t, _ = make_tracker()
+    t.round = None
+    a, events, submitted = _bare_app(t)
+    a.advisor = Advisor(Config(dry_run=True), [], "?")
+    a.advisor.strong = ["Goliath"]               # the pool is known (asked once per game)
+    a.pending_chat, a.bought = None, {}
+    a.call_lock.acquire()
+    a.running_auto = True                        # the game plan is on its way
+    a.request(app_mod.AUGMENTS)
+    assert submitted[-1][2:] == (app_mod.AUGMENTS, False, False) and a.side_busy
+    a.request(app_mod.AUGMENTS)                  # F7 again (after a reroll): after that one
+    assert a.queued == app_mod.AUGMENTS and len(submitted) == 1
+    a.queued = None
+    # The game plan arrives while the augment rating is on its way: it doesn't replace the
+    # ratings on the overlay, it waits under F8.
+    a._advise_now(make_state(), app_mod.PLAN, auto=True, locked=True)
+    shown = [item for item in list(a.ui.queue) if item[1] and isinstance(item[1][0], Advice)]
+    assert not shown and a.last_item_advice is not None and not a.call_lock.locked()
+    assert not a.running_auto and a.side_busy
+    # Not automatic (F8 pressed): F7 waits as before.
+    a.side_busy = False
+    a.call_lock.acquire()
+    a.request(app_mod.AUGMENTS)
+    assert a.queued == app_mod.AUGMENTS and len(submitted) == 1
+
+
+def test_click_far_below_the_cards_is_no_reroll():
+    """Senna game: Light 'Em Up! clicked, then a click at the bottom of the screen (skill
+    level-up). The card still animating counted as a reroll of it, so the pick a bit later
+    was noted as "unknown"."""
+    t, shot = make_tracker()
+    r = t.round
+    below = r.shot_top + int((r.bottom + 0.05) * r.shot_height)
+    x = r.shot_left + int(0.3 * r.shot_width)
+    assert t.near_reroll_buttons(x, below)
+    assert not t.near_reroll_buttons(x, r.shot_top + r.shot_height + 20)   # outside the shot
+    before, after = thumb(screen([1, 2, 3])), thumb(screen([7, 2, 3]))
+    assert t.classify(before, after, None)[0] == REROLL
+    assert t.classify(before, after, None, may_reroll=False) == (None, None)
+
+
+def test_reminder_names_the_level_only_near_an_augment_level():
+    t, shot = make_tracker()
+    t.round.level = 21
+    t.hide()
+    assert t.reminder() == "⚠ Augment not picked yet?"
+    t.round.level = 16
+    assert t.reminder() == "⚠ Level 15 augment not picked yet?"
+
+
+def test_rating_that_arrives_after_the_pick_is_not_followed(monkeypatch):
+    """Senna game: F7 twice, then Big Shot picked. The second rating arrived after the pick,
+    followed the closed screen again and noted a click on the map as Symphony of War."""
+    import threading as _threading
+    from aram_coach import app as app_mod
+    t = AugmentTracker()
+    a, events, submitted = _bare_app(t)
+    a.cfg.save_screenshots = False
+    a.checks_done = _threading.Condition(a.track_lock)
+    a.advisor = Advisor(Config(dry_run=True), [], "?")
+    a.advisor.strong = ["Goliath"]
+    a.pending_chat, a.bought, a.pending_clicks = None, {}, []
+
+    def grab(monitor=1):  # the first rating's round sees your pick right after this shot
+        t.owned.append("Big Shot")
+        t.picked_at = time.monotonic() + 0.001
+        return Shot(screen([1, 2, 3]), 100, 50)
+    monkeypatch.setattr(app_mod.capture, "grab_center", grab)
+    a.call_lock.acquire()
+    a._advise_now(make_state(level=11), app_mod.AUGMENTS)
+    assert "rated_after_pick" in events and t.round is None and not a.armed
+    assert t.owned == ["Big Shot"]

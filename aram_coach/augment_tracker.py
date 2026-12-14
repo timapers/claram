@@ -33,6 +33,7 @@ PICKED = "picked"
 HIDDEN = "hidden"
 REROLL = "reroll"
 MAYBE = "maybe"
+PROBABLE = "probable"  # the screen is gone after a probable pick: that card was picked
 
 # Thresholds (fraction of changed pixels per card column). Every click is logged with the
 # measured values, so these can be tuned after real games.
@@ -51,6 +52,7 @@ MAYBE_MIN = 0.25
 # Band below the cards that counts as a reroll button, as a share of the card height.
 REROLL_BAND = 0.17
 ROUND_TIMEOUT_S = 150.0  # open screen without a recognized pick: treated as deferred
+AUGMENT_LEVELS = (3, 7, 11, 15)  # the levels an augment choice screen comes at
 
 
 @dataclass
@@ -83,6 +85,7 @@ class Round:
     changed: set[int] = field(default_factory=set)    # rerolled after Claude read the cards
     opened_at: float = field(default_factory=time.monotonic)
     maybe: int | None = None  # card probably picked (to confirm through the chat)
+    empower: bool = False     # extra screen of ability Empower cards: no augment slot
 
     def half_width(self) -> float:
         xs = sorted(c.x for c in self.cards)
@@ -108,6 +111,7 @@ class AugmentTracker:
         self.round: Round | None = None
         self.last_changes: list[float] = []
         self.last_pick_random = False  # the last pick grants a random augment
+        self.picked_at = 0.0           # time.monotonic() of the last noted pick
 
     def saved(self) -> dict:
         """What you picked, to keep across a restart of the coach."""
@@ -119,14 +123,15 @@ class AugmentTracker:
 
     # -- rounds --------------------------------------------------------------
     def open_round(self, level: int, cards: list[Card], shot: Shot, top: float = 0.2,
-                   bottom: float = 0.8, advice: object = None) -> None:
+                   bottom: float = 0.8, advice: object = None, empower: bool = False) -> None:
         if not cards:
             return
         top, bottom = max(0.0, min(top, bottom)), min(1.0, max(top, bottom))
         if bottom - top < 0.1:  # nonsense values: safe default
             top, bottom = 0.2, 0.8
         self.round = Round(level, sorted(cards, key=lambda c: c.x), top, bottom, shot.left,
-                           shot.top, shot.width, shot.height, shot.thumb(), advice)
+                           shot.top, shot.width, shot.height, shot.thumb(), advice,
+                           empower=empower)
 
     def is_open(self) -> bool:
         return self.round is not None and not self.round.hidden
@@ -134,17 +139,35 @@ class AugmentTracker:
     def is_hidden(self) -> bool:
         return self.round is not None and self.round.hidden
 
+    def reminder(self) -> str | None:
+        """Text for the overlay while a choice screen is hidden (or open for a long time)
+        without a recognized pick, so you don't forget it. Gone once you pick, the screen is
+        open again or a next choice screen is rated."""
+        r = self.round
+        if r is None or not r.hidden:
+            return None
+        if r.empower:
+            return "⚠ Empower (" + "/".join(c.name for c in r.cards) + ") not picked yet?"
+        # F7 is often pressed a level later than the screen came: name the screen's level.
+        screen = max((lv for lv in AUGMENT_LEVELS if lv <= r.level), default=0)
+        if r.level - screen > 2:  # e.g. a screen at level 21 is not the level 15 one
+            screen = 0
+        return f"⚠ Level {screen} augment not picked yet?" if screen else "⚠ Augment not picked yet?"
+
     def same_cards(self, names: list[str]) -> bool:
         return self.round is not None and self.round.names() == {n.lower() for n in names}
 
-    def expire(self, now: float | None = None) -> bool:
-        """An open screen without a recognized click for a long time: treat it as deferred.
+    def expire(self, now: float | None = None) -> bool | str:
+        """An open screen without a recognized click for a long time: treat it as deferred
+        (True), or, after a probable pick, as that pick (its name).
 
-        Never counts as a pick: you may simply not have chosen yet. If you did pick, the next
-        choice screen (other cards) notes this one as "unknown".
+        Without a probable pick it never counts as a pick: you may simply not have chosen
+        yet. If you did pick, the next choice screen (other cards) notes this one as "unknown".
         """
         r = self.round
         if r and not r.hidden and (now or time.monotonic()) - r.opened_at > ROUND_TIMEOUT_S:
+            if r.maybe is not None:
+                return self.record_probable()
             r.hidden = True
             return True
         return False
@@ -157,9 +180,7 @@ class AugmentTracker:
             self.record_unknown_pick()
             return "unknown"
         card = self.round.cards[index]
-        self.owned.append(card.name)
-        if card.effect:
-            self.effects[card.name] = card.effect
+        self._note(card.name, card)
         self.last_pick_random = card.random
         self.round = None
         return card.name
@@ -173,8 +194,14 @@ class AugmentTracker:
                 self.owned[i:i + 1] = new
                 return
 
+    def _note(self, name: str, card: Card | None = None) -> None:
+        self.owned.append(name)
+        self.picked_at = time.monotonic()
+        if card is not None and card.effect:
+            self.effects[name] = card.effect
+
     def record_unknown_pick(self) -> None:
-        self.owned.append("unknown")
+        self._note("unknown")
         self.round = None
 
     def close_unresolved(self) -> str:
@@ -185,13 +212,26 @@ class AugmentTracker:
         if r is not None and r.maybe is not None and r.maybe not in r.changed:
             card = r.cards[r.maybe]
             name = f"{card.name} (probably)"
-            self.owned.append(name)
-            if card.effect:
-                self.effects[name] = card.effect
+            self._note(name, card)
             self.round = None
             return name
         self.record_unknown_pick()
         return "unknown"
+
+    def record_probable(self) -> str:
+        """The screen closed after the probable pick: note that card as '(probably)' (its
+        exact text is still found by name; the chat may not say it)."""
+        r = self.round
+        assert r is not None and r.maybe is not None
+        if r.maybe in r.changed:  # rerolled after Claude read it: name unknown
+            self.record_unknown_pick()
+            return "unknown"
+        card = r.cards[r.maybe]
+        name = f"{card.name} (probably)"
+        self._note(name, card)
+        self.last_pick_random = card.random
+        self.round = None
+        return name
 
     def mark_maybe(self, index: int) -> None:
         if self.round is not None:
@@ -246,6 +286,19 @@ class AugmentTracker:
             if left <= fx <= right:
                 return i
         return None
+
+    def near_reroll_buttons(self, x: int, y: int) -> bool:
+        """A click just around the reroll buttons (below the cards): one that may have missed
+        a button. A click elsewhere (e.g. the skill level-up arrows at the bottom of the
+        screen, from a real game) never rerolls a card."""
+        r = self.round
+        if r is None:
+            return False
+        fx = (x - r.shot_left) / r.shot_width
+        fy = (y - r.shot_top) / r.shot_height
+        height = r.bottom - r.top
+        return (0.0 <= fx <= 1.0 and fy <= 1.0
+                and r.bottom - 0.05 * height <= fy <= r.bottom + 2 * REROLL_BAND * height)
 
     def reroll_button_at(self, x: int, y: int) -> int | None:
         """Index of the card whose reroll button you clicked (just below that card), or None."""
@@ -324,16 +377,24 @@ class AugmentTracker:
         return max(changes) >= REROLL_BUTTON_MIN
 
     def classify(self, before: Image.Image | None, after: Image.Image,
-                 clicked: int | None) -> tuple[str | None, int | None]:
+                 clicked: int | None, may_reroll: bool = True) -> tuple[str | None, int | None]:
         """(PICKED, card) / (HIDDEN, None) / (REROLL, card) / (None, None).
 
         Compares with the image from just before the click first, and if that gives nothing,
         with the image Claude read the cards from (in case the game already reacted when the
-        mouse button went down).
+        mouse button went down). may_reroll: the click was near the reroll buttons (else a
+        single card that changed is not a reroll: e.g. the card you just clicked animating).
         """
         r = self.round
         if r is None:
             return None, None
+        if r.maybe is not None and before is not None and not self.showing_cards(before):
+            # From a real game: the pick went through ([0.41, 0.34, 0.25] while dead), the
+            # chat did not say so, and the screen counted as deferred for 8 minutes while the
+            # augment was working. Gone without a click that hid it: the probable card it is.
+            changes = self.column_changes(r.reference, before)
+            self.last_changes = [round(c, 2) for c in changes] + ["gone after the probable pick"]
+            return PROBABLE, r.maybe
         if clicked is not None:
             # A click inside a card picks it, if the cards were on screen when you clicked.
             seen = before is None or self.showing_cards(before)
@@ -353,6 +414,8 @@ class AugmentTracker:
             changes = self.column_changes(base, after)
             log.append([round(c, 2) for c in changes])
             result = self._judge(changes)
+            if result[0] == REROLL and not may_reroll:
+                result = None, None
             if result[0]:
                 self.last_changes = log
                 return result
@@ -365,6 +428,8 @@ class AugmentTracker:
         card that changed while the others clearly did not, and never a card that was
         already rerolled."""
         if min(changes) >= CLOSED_MIN:
+            if self.round is not None and self.round.maybe is not None:
+                return PROBABLE, self.round.maybe  # closing after the probable pick
             return HIDDEN, None
         j = max(range(len(changes)), key=lambda i: changes[i])
         others = max((c for i, c in enumerate(changes) if i != j), default=0.0)
