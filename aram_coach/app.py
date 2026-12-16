@@ -31,6 +31,8 @@ SAVE_PATH = LOG_DIR / "current_game.json"   # your augments, kept across a resta
 GAME_GONE_AFTER_S = 5.0
 AUGMENTS, ITEMS, PLAN = "augments", "items", "plan"
 PLAN_BEFORE_S = 60.0   # game plan only when the coach sees the game this early (loading screen)
+LONG_DEATH_S = 20.0    # dead for at least this long: Claude may think longer
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 CHECKS_WAIT_S = 1.5    # F7 waits this long at most for click checks still running (a reroll)
 # F7 again on the screen Claude just rated: every card column changed less than this -> show
 # that advice again (a reroll changes a card by 0.07 or more, an untouched card gives 0.00).
@@ -92,6 +94,7 @@ class App:
         # Reuse item advice as long as your items, augments and the enemies' items don't change.
         self.last_item_key: tuple | None = None
         self.last_item_advice: Advice | None = None
+        self.held_plan: Advice | None = None  # game plan that came during an augment choice
 
         patch, items = load_aram_items()
         self.item_kinds = load_item_kinds(patch)
@@ -259,6 +262,7 @@ class App:
         self.was_dead = False
         self.advisor.reset()
         self.last_item_key, self.last_item_advice = None, None
+        self.held_plan = None
         self.bought = {}
         self.queued = None
         with self.track_lock:
@@ -316,9 +320,9 @@ class App:
 
     # -- game plan (once, on the loading screen) --------------------------------
     def _start_plan(self, state: game_state.GameState) -> None:
-        """Skill order and opening items while the game loads. The same fixed instructions,
-        item list and kits go along as with every request, so Claude caches them now and the
-        first augment rating at level 3 doesn't have to wait for that."""
+        """Skill order and strong augments while the game loads. The same fixed instructions,
+        augment list and kits go along as with F7, so Claude caches them now and the first
+        augment rating at level 3 doesn't have to wait for that."""
         if not self.call_lock.acquire(blocking=False):
             return
         self.running_auto = True
@@ -334,6 +338,9 @@ class App:
             self.post(self.overlay.set_status, "no game found", "error")
             return
         self.gamelog.event("hotkey", request=kind)
+        if kind == ITEMS and self.held_plan:
+            # The skill order that waited: shown now, the items follow below it.
+            self.post(self.overlay.show_advice, self.held_plan)
         if kind == ITEMS and self.last_item_advice and self._item_key(state) == self.last_item_key:
             log.info("Items unchanged since the last advice: showing it again")
             self.gamelog.event("advice_reused", request=kind)
@@ -365,6 +372,17 @@ class App:
             return
         self.post(self.overlay.set_status, "thinking…", "busy")
         self.worker.submit(self._advise, state, kind)
+
+    def _effort(self, state: game_state.GameState, kind: str) -> str:
+        """How long Claude may think: longer when you have the time (the first augment choice,
+        or dead for a while), else the normal, fast setting. Never less than that setting."""
+        with self.track_lock:
+            first = kind == AUGMENTS and not self.tracker.owned and state.me.level < 7
+        waiting = kind != PLAN and state.me.is_dead and state.me.respawn_timer >= LONG_DEATH_S
+        normal, longer = self.cfg.effort, self.cfg.effort_dead
+        if not (first or waiting) or normal not in EFFORTS or longer not in EFFORTS:
+            return normal
+        return max(normal, longer, key=EFFORTS.index)
 
     def _after_shopping(self, asked: game_state.GameState, advice: Advice) -> Advice:
         """You shop while Claude thinks (the logs: Nashor's bought, then "finish now: Nashor's"
@@ -450,10 +468,11 @@ class App:
                 chat, self.pending_chat = self.pending_chat, None
             # Fresh state right before the request (items/gold may have changed).
             asked = self.state or state
+            effort = self._effort(asked, kind)
             advice: Advice = self.advisor.advise(asked, jpeg,
                                                  self.tracker.owned_for_advice(), rerolled, chat,
                                                  plan=kind == PLAN, bought=dict(self.bought),
-                                                 earlier=earlier)
+                                                 earlier=earlier, effort=effort)
         except AdviceError as e:
             log.warning("Advice failed: %s", e)
             self.gamelog.event("advice_failed", request=kind, error=str(e),
@@ -474,13 +493,14 @@ class App:
 
         took = time.monotonic() - started
         u = self.advisor.last_usage
-        log.info("Advice (%s) in %.1fs: cards=%s augments=%s items=%s | tokens in=%s cache=%s out=%s",
-                 kind, took, advice.cards_visible,
+        log.info("Advice (%s, %s) in %.1fs: cards=%s augments=%s items=%s | tokens in=%s cache=%s out=%s",
+                 kind, effort, took, advice.cards_visible,
                  [(p.name, round(p.x, 2), p.rating) + (("random",) if p.random_augment else ())
                   for p in advice.augments],
                  [(p.name, "sell " + p.sell) if p.sell else p.name for p in advice.items],
                  u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("output_tokens"))
-        self.gamelog.event("advice", request=kind, seconds=round(took, 1), screenshot=screenshot,
+        self.gamelog.event("advice", request=kind, seconds=round(took, 1), effort=effort,
+                           screenshot=screenshot,
                            rerolled=rerolled, with_chat=bool(chat),
                            question=self.advisor.last_request, answer=self.advisor.last_answer,
                            tokens=u)
@@ -495,24 +515,29 @@ class App:
         gained = self._apply_chat(chat, advice.gained_augments) if chat else ""
         prefix = f"✓ {gained} · " if gained else ""
 
-        if kind in (ITEMS, PLAN):
-            # F8 shows the game plan again as long as your items haven't changed: the items
-            # Claude was asked about, not those of now (bought while it thought = stale advice).
-            self.last_item_key = self._item_key(asked)
-            self.last_item_advice = advice
-            if kind == ITEMS:
-                advice = self._after_shopping(asked, advice)
+        if kind == PLAN:
             with self.track_lock:
                 rating = self.side_busy or self.armed or self.tracker.is_open()
             if auto and rating:
-                # The augment ratings stay on screen: the game plan waits under F8.
-                log.info("Automatic %s advice ready, kept for F8 (augment choice on screen)", kind)
+                # The augment ratings stay on screen: the skill order comes with the next F8.
+                self.held_plan = advice
+                log.info("Game plan ready, kept for F8 (augment choice on screen)")
                 if not self.side_busy:
-                    self.post(self.overlay.set_status, f"{kind} ready · {self.cfg.hotkey_items}", "ok")
+                    self.post(self.overlay.set_status, f"plan ready · {self.cfg.hotkey_items}", "ok")
                 return
             self.post(self.overlay.show_advice, advice)
-            self.post(self.overlay.set_status,
-                      f"game plan · {took:.0f}s" if kind == PLAN else f"{prefix}{took:.0f}s", "ok")
+            self.post(self.overlay.set_status, f"game plan · {took:.0f}s", "ok")
+            return
+
+        if kind == ITEMS:
+            if self.held_plan:
+                advice.skill_order, self.held_plan = self.held_plan.skill_order, None
+            # F8 shows this advice again as long as your items haven't changed: the items
+            # Claude was asked about, not those of now (bought while it thought = stale advice).
+            self.last_item_key = self._item_key(asked)
+            self.last_item_advice = advice
+            self.post(self.overlay.show_advice, self._after_shopping(asked, advice))
+            self.post(self.overlay.set_status, f"{prefix}{took:.0f}s", "ok")
             return
 
         if not advice.cards_visible or not advice.augments:

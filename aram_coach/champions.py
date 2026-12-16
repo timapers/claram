@@ -52,23 +52,16 @@ def format_kit(champ: dict, wiki_texts: dict[str, str | None] | None = None,
     return "\n".join(lines)
 
 
-MAX_BRIEF_CHARS = 160  # per ability in a short kit
-
-
 def format_brief(champ: dict, aram_mods: str = "") -> str:
-    """'Zed (Assassin), resource: Energy | P Contempt for the Weak: ... | Q Razor Shuriken: ...'"""
+    """'Zed (Assassin), resource: Energy | P Contempt for the Weak: ... | Q Razor Shuriken: ...'
+    Never cut short: the stun, silence or heal is often at the end of the description."""
     head = f"{champ['name']} ({', '.join(champ.get('tags', []))}), resource: {champ.get('partype', '?')}"
     if aram_mods:
         head += f". ARAM balance: {aram_mods}"
-    def short(text: str) -> str:
-        text = clean_tooltip(text)
-        if len(text) > MAX_BRIEF_CHARS:
-            text = text[:MAX_BRIEF_CHARS].rsplit(" ", 1)[0] + " …"
-        return text
     passive = champ.get("passive") or {}
-    parts = [head, f"P {passive.get('name', '?')}: {short(passive.get('description', ''))}"]
+    parts = [head, f"P {passive.get('name', '?')}: {clean_tooltip(passive.get('description', ''))}"]
     for slot, spell in zip(SLOTS, champ.get("spells", [])):
-        parts.append(f"{slot} {spell.get('name', '?')}: {short(spell.get('description', ''))}")
+        parts.append(f"{slot} {spell.get('name', '?')}: {clean_tooltip(spell.get('description', ''))}")
     return "\n  ".join(parts)
 
 
@@ -79,7 +72,6 @@ class Champions:
         self.version = version
         self._index: dict[str, str] | None = None
         self._kits: dict[str, str] = {}
-        self._tags: dict[str, list[str]] = {}
         self._lock = threading.Lock()
         self._aram_mods: dict[str, dict[str, float]] | None = None
         self.use_wiki = True
@@ -100,15 +92,10 @@ class Champions:
             for champ_id, champ in data.get("data", {}).items():
                 self._index[_norm(champ.get("name", ""))] = champ_id
                 self._index[_norm(champ_id)] = champ_id
-                self._tags[champ_id] = champ.get("tags", [])
         return self._index
 
     def champ_id(self, name: str) -> str | None:
         return self._load_index().get(_norm(name))
-
-    def tags(self, name: str) -> list[str]:
-        cid = self.champ_id(name)
-        return self._tags.get(cid, []) if cid else []
 
     def _champ(self, cid: str) -> dict | None:
         """The champion's Data Dragon data (cached on disk per patch)."""
@@ -138,7 +125,7 @@ class Champions:
 
     def brief(self, name: str) -> str | None:
         """Short kit for allies and enemies: class, resource, ARAM balance and what each
-        ability does (Data Dragon's one-line descriptions, no numbers). Enough to see damage
+        ability does (Data Dragon's short descriptions, in full, no numbers). Enough to see damage
         types, CC, healing, shields and dashes."""
         with self._lock:
             cid = self.champ_id(name)

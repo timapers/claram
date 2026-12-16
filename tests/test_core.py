@@ -604,14 +604,15 @@ def test_game_plan_on_the_loading_screen():
     text = adv._user_content(state, None, [], plan=True)[-1]["text"]
     assert "Request: GAME PLAN" in text and "loading screen" in text
     a = adv.advise(state, None, [], plan=True)
-    assert a.plan and a.skill_order.startswith("max ") and a.items and not a.augments
+    assert a.skill_order.startswith("max ") and a.strong_augments
+    assert not a.items and not a.augments and adv.last_items is None
     # Other requests never carry a skill order. The game plan uses the augment prompt (so it
-    # warms the cache for the first F7) and gets the item rules in its own message.
+    # warms the cache for the first F7).
     assert adv.advise(make_state(), None, []).skill_order == ""
     assert "skill_order" in SCHEMA["required"]
     assert adv._system_file(state, "augments").read_text("utf-8") == \
         adv._system_file(make_state(), "augments").read_text("utf-8")
-    assert "GAME PLAN request" in text and "ITEM requests" in text
+    assert "GAME PLAN request" in text and "ITEM requests" not in text
 
 
 def test_pick_of_a_card_rerolled_after_the_rating_is_unknown():
@@ -804,7 +805,7 @@ def _bare_app(tracker):
     a.checks, a.armed, a.queued = 0, False, None
     a.running_auto, a.side_busy = False, False
     a.call_lock = _threading.Lock()
-    a.last_item_advice, a.last_item_key = None, None
+    a.last_item_advice, a.last_item_key, a.held_plan = None, None, None
     a.overlay = type("O", (), {"show_advice": None, "set_status": None})()
     events = []
     a.gamelog = type("G", (), {"event": lambda self, name, **kw: events.append(name)})()
@@ -877,7 +878,7 @@ def test_pool_asked_once_per_game():
     adv.reset()
     assert adv.strong == []
     plan = adv._user_content(make_state(level=1, game_time=0.0), None, [], plan=True)[-1]["text"]
-    assert "Also fill strong_augments" in plan
+    assert "fill strong_augments" in plan
     adv.advise(make_state(level=1, game_time=0.0), None, [], plan=True)  # or the game plan does
     assert adv.strong
 
@@ -989,8 +990,18 @@ def test_f7_does_not_wait_for_the_game_plan():
     # ratings on the overlay, it waits under F8.
     a._advise_now(make_state(), app_mod.PLAN, auto=True, locked=True)
     shown = [item for item in list(a.ui.queue) if item[1] and isinstance(item[1][0], Advice)]
-    assert not shown and a.last_item_advice is not None and not a.call_lock.locked()
+    assert not shown and a.held_plan.skill_order and not a.call_lock.locked()
     assert not a.running_auto and a.side_busy
+    # F8: the skill order right away, and the items below it when they come.
+    a.side_busy = False
+    plan = a.held_plan
+    a.request(app_mod.ITEMS)
+    assert submitted[-1][2] == app_mod.ITEMS
+    a._advise_now(make_state(), app_mod.ITEMS)
+    shown = [item[1][0] for item in list(a.ui.queue) if item[1] and isinstance(item[1][0], Advice)]
+    assert shown[0] is plan and shown[-1].skill_order == plan.skill_order and shown[-1].items
+    assert a.held_plan is None
+    del submitted[1:]
     # Not automatic (F8 pressed): F7 waits as before.
     a.side_busy = False
     a.call_lock.acquire()
@@ -1058,9 +1069,6 @@ LEAN_ITEMS = ["Infinity Edge (3450): 65 Attack Damage, 25% Critical Strike Chanc
 
 
 class _Champs:
-    def tags(self, name):
-        return {"Ezreal": ["Marksman", "Mage"]}.get(name, [])
-
     def kit(self, name):
         return "Ezreal: Q Mystic Shot (+ 130% AD) (+ 15% AP) on-hit | W (+ 100% bonus AD) (+ 80% AP)"
 
@@ -1070,41 +1078,67 @@ class _Champs:
 
 def test_items_prompt_has_no_augment_list_and_augment_prompt_no_items():
     adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", augments={"Firebrand": "Gold: Burn on-hit."})
-    aug, items = adv.system_text("augments", make_state()), adv.system_text("items", make_state())
+    aug, items = adv.system_text("augments"), adv.system_text("items")
     assert "- Firebrand [G]" in aug and "Infinity Edge" not in aug and "ITEM requests" not in aug
     assert "Firebrand" not in items and "Infinity Edge" in items and "AUGMENT requests" not in items
     assert "greyed out" in aug and "Never sell boots whose defense this game needs" in items
 
 
-def test_game_plan_runs_on_the_augment_prompt_with_items_in_its_message():
+def test_game_plan_runs_on_the_augment_prompt_without_items():
     adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", augments={"Firebrand": "Gold: Burn on-hit."})
     text = adv._user_content(make_state(level=1, game_time=0.0), None, [], plan=True)[-1]["text"]
-    assert "skill_order" in text and "Infinity Edge" in text and "Request: GAME PLAN" in text
+    assert "skill_order" in text and "Request: GAME PLAN" in text
+    assert "Infinity Edge" not in text and "ITEM requests" not in text
     assert "skill_order" not in adv.system_text("augments")
 
 
-def test_off_class_items_lose_their_stats_for_this_champion():
+def test_every_item_keeps_its_stats():
+    """Tank augments on Ekko or Varus: tank items must be judged like any other item."""
     adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", champions=_Champs())
-    items = adv.system_text("items", make_state())
-    assert "Infinity Edge (3450): 65 Attack Damage" in items          # marksman item
-    assert "Randuin's Omen (2700)\n" in items and "Humility" not in items   # tank item: short
-    assert "Plated Steelcaps (1200): 25 Armor" in items                 # boots stay full
-    assert "Mejai's Soulstealer (1500): Glory" in items                 # no plain stats: full
-    assert "Moonstone Renewer (2200): 25 Ability Power" in items        # Ezreal scales with AP
+    items = adv.system_text("items")
+    assert "Infinity Edge (3450): 65 Attack Damage" in items and "Humility" in items
+    assert "rarely right" not in items
 
 
-def test_unknown_champion_keeps_the_full_item_list():
-    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?")
-    assert "Humility" in adv.system_text("items", make_state())
+def test_spare_item_fills_in_for_one_that_does_not_exist(monkeypatch):
+    """Opportunity isn't sold on ARAM: left out, and there are still 3 items to show."""
+    adv = Advisor(Config(), LEAN_ITEMS, "?")
+    names = ["Infinity Edge", "Opportunity", "Randuin's Omen", "Mejai's Soulstealer"]
+    asked = []
+
+    def answer(state, content, mode, effort=None):
+        asked.append(effort)
+        return Advice(cards_visible=False, augments=[],
+                      items=[{"name": n, "reason": ""} for n in names])
+    monkeypatch.setattr(adv, "_call_claude_code", answer)
+    a = adv.advise(make_state(), None, [], effort="medium")
+    assert [p.name for p in a.items] == ["Infinity Edge", "Randuin's Omen", "Mejai's Soulstealer"]
+    names[1] = "Plated Steelcaps"                # all four exist: the spare isn't shown
+    assert [p.name for p in adv.advise(make_state(), None, []).items] == names[:3]
+    assert asked == ["medium", None]
 
 
-def test_an_enemy_item_without_stats_in_the_list_gets_its_text_with_f8():
-    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", champions=_Champs())
-    state = make_state()
-    state.enemies[0].items.append("Randuin's Omen")
-    text = adv._user_content(state, None, [])[-1]["text"]
-    assert "listed without stats above:\n- Randuin's Omen (2700): 350 Health, 75 Armor" in text
-    assert "listed without stats" not in adv._user_content(state, b"jpeg", [])[-1]["text"]
+def test_claude_thinks_longer_when_you_have_the_time():
+    from aram_coach import app as app_mod
+    t, _ = make_tracker()
+    t.round = None
+    a, _, _ = _bare_app(t)
+    a.cfg = Config()
+    alive, dead = make_state(level=9), make_state(level=9, dead=True)
+    dead.me.respawn_timer = 25.0
+    assert a._effort(alive, app_mod.ITEMS) == a._effort(alive, app_mod.AUGMENTS) == "low"
+    assert a._effort(dead, app_mod.ITEMS) == a._effort(dead, app_mod.AUGMENTS) == "medium"
+    dead.me.respawn_timer = 12.0                 # back in the game soon
+    assert a._effort(dead, app_mod.ITEMS) == "low"
+    first = make_state(level=3)                  # the first augment choice; items stay fast
+    t.owned = []
+    assert a._effort(first, app_mod.AUGMENTS) == "medium"
+    assert a._effort(first, app_mod.ITEMS) == a._effort(first, app_mod.PLAN) == "low"
+    t.owned = ["Goliath"]
+    assert a._effort(first, app_mod.AUGMENTS) == "low"
+    dead.me.respawn_timer = 25.0
+    a.cfg = Config(effort="high")                # never less than your own setting
+    assert a._effort(dead, app_mod.ITEMS) == "high"
 
 
 def test_only_your_own_champion_gets_the_full_kit():
@@ -1114,22 +1148,12 @@ def test_only_your_own_champion_gets_the_full_kit():
     assert "Zed (short)" in kits and "Zed:" not in kits
 
 
-def test_champion_stat_groups():
-    from aram_coach.items import champion_stat_groups, fits
-    assert champion_stat_groups(["Mage"]) == {"ap"}
-    assert "tank" in champion_stat_groups(["Mage"], "Q (+ 60% AP) (+ 6% bonus health) (+ 40% AP)")
-    assert champion_stat_groups([], "") == set()
-    assert fits("Randuin's Omen (2700): 350 Health, 75 Armor", set())        # unknown: full
-    assert not fits("Randuin's Omen (2700): 350 Health, 75 Armor", {"ap"})
-    assert not fits("Lord Dominik's Regards (3100): 35 Attack Damage, 35% Armor Penetration", {"tank", "ap"})
-
-
 def test_short_kit_format():
     from aram_coach.champions import format_brief
     champ = {"name": "Zed", "tags": ["Assassin"], "partype": "Energy",
              "passive": {"name": "Contempt for the Weak", "description": "Attacks deal <b>bonus</b> magic damage."},
-             "spells": [{"name": "Razor Shuriken", "description": "x " * 200}]}
+             "spells": [{"name": "Razor Shuriken", "description": "x " * 200 + "and silences."}]}
     text = format_brief(champ, "dmg dealt 105%")
     assert text.startswith("Zed (Assassin), resource: Energy. ARAM balance: dmg dealt 105%")
     assert "P Contempt for the Weak: Attacks deal bonus magic damage." in text
-    assert len(text.split("Q Razor Shuriken: ")[1]) <= 165
+    assert text.endswith("and silences.")   # never cut short: CC often comes last

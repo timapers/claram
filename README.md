@@ -5,19 +5,16 @@ or tells you which items to build next. The advice takes your champion, your bui
 augments, your allies and the enemies into account.
 
 Claude is only asked when you press **F7** or **F8**, plus **once on the loading screen** for
-your game plan (skill order and opening items; turn it off with `"game_plan": false`). F7
+your game plan (skill order; turn it off with `"game_plan": false`). F7
 never waits for the game plan: it is asked right away, next to it, and while an augment choice
-is on screen the plan doesn't replace the ratings but waits under F8 ("plan ready · F8").
+is on screen the plan doesn't replace the ratings but waits under F8 ("plan ready · F8"): F8
+then shows the skill order, with the items below it. There are no opening items in the plan:
+those depend on your first augment, so press F8 after picking it.
 
 ```
 ✻ CLARAM · ZERI                                  game plan · 6s
 SKILLS
 max Q > E > W  start Q, E, W · R at 6/11/16 · Q is your poke vs 4 ranged
-OPENING ITEMS
-1. Yun Tal Wildarrows  now: B. F. Sword  crit and attack speed for Q
-2. Berserker's Greaves  faster Q, more kiting
-3. Infinity Edge  crit spike; all enemies squishy
-4. Maw of Malmortius  vs Xerath and Ezreal poke
 ```
 
 That loading-screen request uses the same fixed instructions, augment list and kits as F7,
@@ -89,7 +86,7 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
    sends no input to the game.
 2. **F7** takes a screenshot of the middle of your screen. Claude reads the cards and rates
    each one. Claude gets your champion's kit with **exact scalings and cooldowns** (LoL wiki),
-   short kits of the other 9 (what each ability does), the **ARAM balance changes** per
+   short kits of the other 9 (what each ability does, CC and heals included), the **ARAM balance changes** per
    champion, your skill points and the augments
    you already have, plus **every Mayhem augment with its exact values** (LoL wiki, compact,
    cached for the whole game). It works out what each card adds with your current stats.
@@ -134,7 +131,8 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
    Cloth Armor + Long Sword + Cloth Armor), and the stats and passives of every finished item
    from Riot's data, so new or changed items (e.g. Hexoptics C44) are weighed like any other.
    It also knows the item limits from the LoL wiki (one item per group: Black Cleaver and
-   Serylda's Grudge are both Fatality items), and advice the shop would refuse is left out.
+   Serylda's Grudge are both Fatality items), and advice the shop would refuse is left out
+   (Claude names one spare item, so you still see three).
    If you have an augment that upgrades an item (Upgrade Death's Dance), that item comes
    next in the advice until you own it. If your
    items, your augments and the enemies' items haven't changed since the last item advice,
@@ -174,7 +172,8 @@ Update later with `git pull`.
 | `overlay_width`, `font_size`, `overlay_opacity` | Size and transparency |
 | `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |
 | `effort` | `low` = fastest (default), `medium`/`high` = more thorough but slower |
-| `game_plan` | `true` (default): skill order and opening items on the loading screen; `false` = only on F7/F8 |
+| `effort_dead` | `medium` (default): used instead of `effort` when you have the time: for the first augment choice, and while you stay dead for at least 20 more seconds. Set it to the same as `effort` to turn this off |
+| `game_plan` | `true` (default): skill order on the loading screen, and the strong augments for your champion; `false` = only on F7/F8 |
 | `hotkey_augments`, `hotkey_items`, `hotkey_toggle` | F1 to F24 |
 | `save_screenshots` | Keep the screenshots Claude read in the game log (useful when something goes wrong) |
 | `dry_run` | Test without Claude: fake advice |
@@ -201,16 +200,14 @@ shared with the Claude app. You can see your usage on claude.ai under Settings �
 - Each request gets only what it needs, in a system prompt that stays the same for the whole
   game, so Claude Code caches it:
   - F7 and the game plan: the augment instructions and every augment;
-  - F8: the item instructions and the item list. Items that don't suit your champion (e.g.
-    tank items for a mage) only have their name, price and recipe; if someone in the game
-    owns one, F8 adds its full text;
+  - F8: the item instructions and the full item list;
   - both: your champion's full kit and short kits of the other 9.
   Each request adds the game state (and a screenshot, at most 1000 px wide), plus about 500
-  tokens of answer. The game plan also gets the item instructions and list once.
+  tokens of answer.
 - Only your own key presses cost anything, plus the one game plan on the loading screen:
   typically 4–6 augment ratings and a few item requests per game.
-- Default `sonnet` on `low` (about 3.5 s per answer). More thorough? Set `"effort": "medium"`
-  (about 5.5 s).
+- Default `sonnet` on `low` (about 3.5 s per answer). With time to spare (see
+  `effort_dead`) it thinks longer, on `medium`: about 5.5 s for augments, up to 8 s for items.
 - When your limit is reached, the overlay shows "subscription usage limit reached".
 - An `ANTHROPIC_API_KEY` on your PC is deliberately ignored, so API credit is never used.
 

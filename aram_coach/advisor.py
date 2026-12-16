@@ -19,7 +19,7 @@ from pathlib import Path
 from pydantic import BaseModel, PrivateAttr
 
 from .champions import Champions
-from .items import COMPONENT, Recipes, augment_crit, champion_stat_groups, fits, item_names, short_line
+from .items import COMPONENT, Recipes, augment_crit, item_names
 from .config import Config
 from .game_state import GameState
 
@@ -59,18 +59,13 @@ class Advice(BaseModel):
     gained_augments: list[str] = []  # augments the chat says the player got / has chosen
     stat_anvils: bool = False  # the cards are Stat Anvil shards, not augments
     empower: bool = False      # an extra screen of ability Empower cards (HEAVY, POWER, ...)
-    skill_order: str = ""     # game plan only: which abilities to max, first points
+    skill_order: str = ""     # from the game plan: which abilities to max, first points
     strong_augments: list[str] = []  # once per game: the augments in the pool strong for you
     _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
-    _plan: bool = PrivateAttr(default=False)       # the game plan from the loading screen
 
     @property
     def late_game(self) -> bool:
         return self._late_game
-
-    @property
-    def plan(self) -> bool:
-        return self._plan
 
 
 class AdviceError(Exception):
@@ -222,13 +217,12 @@ crit-granting augment's crit is worth nothing above the 100% cap.
 
 ITEM_RULES = """\
 ITEM requests (no screenshot)
-- items: the next 3 items in buy order, taking into account what the player already has, \
-their augments and the enemies (anti-heal vs healing, armor vs AD, MR vs AP, tenacity vs \
-CC). Use exact item names from the item list: ONLY those can be bought on ARAM (e.g. \
+- items: the next 4 items in buy order (the player sees 3, the 4th is a spare), taking \
+into account what the player already has, their augments and the enemies (anti-heal vs \
+healing, armor vs AD, MR vs AP, tenacity vs CC). Use exact item names from the item list: ONLY those can be bought on ARAM (e.g. \
 Guardian Angel cannot). No items the player already has. Look at the allies' items too: \
 don't duplicate what the team already covers (e.g. a second anti-heal) unless it clearly \
-helps. Items listed without stats are off-class for this champion: you know them, but \
-they are rarely right.
+helps.
 - boots: without tier-2 boots, include the best ones for THIS game, usually as the 1st or \
 2nd item (Berserker's Greaves for attack speed, Plated Steelcaps vs auto-attack damage, \
 Mercury's Treads vs CC or magic damage, Sorcerer's Shoes for mages, Ionian Boots for \
@@ -251,7 +245,7 @@ more; never sell an item a quest augment needs or an augment upgrades), against 
 (damage types, healing, shields, CC, dive, tanks, burst vs sustained) and next to the \
 allies (what they already cover). Return the swaps worth making, most impactful first, \
 each with sell = the item it replaces: the weakest for this matchup, not the cheapest. \
-Fewer than 3 is fine. If the build is right, a single entry "Keep build", sell empty.
+At most 3, fewer is fine. If the build is right, a single entry "Keep build", sell empty.
 - Consistency: when your previous item advice is given, stick to it unless something \
 changed (enemy items, augments, the player keeps dying to something new). Never tell the \
 player to sell an item listed as bought recently, unless the build is clearly wrong for \
@@ -266,7 +260,7 @@ crit damage is still fine), and suggest swapping an item bought mostly for crit.
 """
 
 PLAN_RULES = """\
-GAME PLAN request (loading screen): the item rules below apply to the opening items.
+GAME PLAN request (loading screen)
 - skill_order: which basic ability to max first, second and third for THIS champion in \
 THIS matchup (the kit's ratios and cooldowns per rank, the augment-free core build), plus \
 the first points: ARAM: Mayhem starts at level 3, so name the three points to put in right \
@@ -291,12 +285,10 @@ def _augment_list(augments: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _item_block(items: list[str], patch: str, limits: dict[str, list[str]] | None = None,
-                groups: set[str] | None = None) -> str:
-    """Item list, components and item limits. With groups (the stat groups the champion
-    builds), off-class items keep only their name, price and recipe."""
-    finished = [line if fits(line, groups or set()) else short_line(line)
-                for line in items if not line.startswith(COMPONENT)]
+def _item_block(items: list[str], patch: str, limits: dict[str, list[str]] | None = None) -> str:
+    """Item list, components and item limits. Every item with its stats: augments can make an
+    unusual build (tank items on a mage) the best one."""
+    finished = [line for line in items if not line.startswith(COMPONENT)]
     components = [line[len(COMPONENT):].replace(" | from ", " = ")
                   for line in items if line.startswith(COMPONENT)]
     item_block = "\n".join(finished) if finished else "(item list unavailable; use your own knowledge)"
@@ -377,8 +369,6 @@ class Advisor:
         self.limit_of = {n: g for g, names in (item_limits or {}).items() for n in names}
         self._items, self._patch = items, patch
         self._augments, self._limits = augments, item_limits
-        self._groups_key: str = ""
-        self._groups: set[str] = set()
         self.book = AugmentBook(augments)
         self.allowed = item_names(items)  # empty = no list (offline): don't filter
         self.recipes = Recipes(items)
@@ -400,50 +390,14 @@ class Advisor:
                  _item_block(self._items, self._patch, self._limits), _augment_block(self._augments)]
         return "\n".join(p for p in parts if p).strip()
 
-    def stat_groups(self, state: GameState | None) -> set[str]:
-        """The stat groups your champion builds (class tags + kit scalings); empty = unknown."""
-        if state is None or self.champions is None:
-            return set()
-        champ = state.me.champion
-        if champ != self._groups_key:
-            tags = self.champions.tags(champ)
-            kit = self.champions.kit(champ) or ""
-            self._groups = champion_stat_groups(tags, kit) if (tags or kit) else set()
-            self._groups_key = champ
-        return self._groups
-
-    def system_text(self, mode: str, state: GameState | None = None) -> str:
+    def system_text(self, mode: str) -> str:
         """The fixed instructions of one kind of request: "augments" (F7 and the game plan,
         so the game plan warms the cache for the first F7) or "items" (F8)."""
         if mode == "augments":
             parts = [COMMON_RULES, AUGMENT_RULES, _augment_block(self._augments)]
         else:
-            parts = [COMMON_RULES, ITEM_RULES,
-                     _item_block(self._items, self._patch, self._limits, self.stat_groups(state))]
+            parts = [COMMON_RULES, ITEM_RULES, _item_block(self._items, self._patch, self._limits)]
         return "\n".join(p for p in parts if p).strip()
-
-    def plan_text(self, state: GameState) -> str:
-        """The item part for the game plan: it uses the augment instructions as its system
-        prompt (cached for F7), and gets the item rules and list once, here."""
-        return "\n".join([PLAN_RULES, ITEM_RULES,
-                          _item_block(self._items, self._patch, self._limits, self.stat_groups(state))])
-
-    def short_items_text(self, state: GameState) -> str:
-        """Items in this game that the item list gives without stats (off-class): their full
-        text, so Claude knows what an enemy's (or your own) item does."""
-        groups = self.stat_groups(state)
-        if not groups:
-            return ""
-        lines = {}
-        for p in (state.me, *state.allies, *state.enemies):
-            for item in p.items:
-                for line in self._items:
-                    if not line.startswith(COMPONENT) and line.split(" (")[0] == item \
-                            and not fits(line, groups) and short_line(line) != line.split(" | from ")[0]:
-                        lines[item] = line.split(" | from ")[0]
-        if not lines:
-            return ""
-        return "Items in this game listed without stats above:\n" + "\n".join(f"- {t}" for t in lines.values())
 
     def reset(self) -> None:
         self._kits_key = ()
@@ -647,9 +601,6 @@ class Advisor:
         if crit:
             parts.append(crit)
         if not screenshot and not plan:
-            short = self.short_items_text(state)
-            if short:
-                parts.append(short)
             limits = self.limits_text(state)
             if limits:
                 parts.append(limits)
@@ -671,12 +622,10 @@ class Advisor:
                          f"the {pos} card from the left. The greyed-out buttons on the "
                          "screenshot count too.")
         if plan:
-            parts.append(self.plan_text(state))
+            parts.append(PLAN_RULES.strip())
             parts.append("Request: GAME PLAN (loading screen: stats, gold and levels are not loaded "
-                         "yet, ignore those numbers). Give skill_order, and in items the opening "
-                         "build for this matchup: up to 4 items in buy order (boots per the boots "
-                         "rule), with buy_now on the first = what to buy first with the starting "
-                         "gold. augments empty. Also fill strong_augments for this game.")
+                         "yet, ignore those numbers). Give skill_order and fill strong_augments for "
+                         "this game. items and augments empty.")
         elif screenshot:
             parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
                          "Leave items EMPTY. If no cards are visible, set cards_visible to false."
@@ -721,11 +670,13 @@ class Advisor:
                owned: list[str] | None = None, rerolled: list[int] | None = None,
                chat: ChatShot | None = None, plan: bool = False,
                bought: dict[str, float] | None = None,
-               earlier: dict[str, tuple[str, str]] | None = None) -> Advice:
+               earlier: dict[str, tuple[str, str]] | None = None,
+               effort: str | None = None) -> Advice:
         """With a screenshot: rate the augment cards. Without: the next items. plan: the game
-        plan on the loading screen (skill order + opening items). bought: finished items with
+        plan on the loading screen (skill order + strong augments). bought: finished items with
         the game time they were bought. earlier: the ratings of the cards on this same screen
-        before a reroll (name -> rating, reason); a card still there keeps its rating."""
+        before a reroll (name -> rating, reason); a card still there keeps its rating.
+        effort: how long Claude may think (default: the setting)."""
         content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat,
                                      plan, bought, earlier)
         self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
@@ -739,7 +690,7 @@ class Advisor:
                 advice.gained_augments = ["Testprismatic"] if chat.random else [chat.card]
         else:
             mode = "augments" if (screenshot is not None or plan) else "items"
-            advice = self._call_claude_code(state, content, mode)
+            advice = self._call_claude_code(state, content, mode, effort)
         self.last_answer = advice.model_dump()
         advice.augments = advice.augments[:4]
         for pick in advice.augments:
@@ -752,9 +703,8 @@ class Advisor:
         for pos, i in enumerate(by_x):
             pick = advice.augments[i]
             pick.rerolled = bool(rerolled and pos in rerolled) or pick.reroll_used
-        if screenshot and not plan:
+        if screenshot or plan:
             advice.items = []
-        advice._plan = plan
         if not plan:
             advice.skill_order = ""
         if (plan or screenshot) and not self.strong and advice.strong_augments:
@@ -775,7 +725,7 @@ class Advisor:
                             refused)
                 names = {r.split(" (holds ")[0] for r in refused}
                 advice.items = [p for p in advice.items if p.name not in names]
-        advice.items = advice.items[:4 if plan else 3]
+        advice.items = advice.items[:3]  # the 4th was a spare for one left out above
         for i, pick in enumerate(advice.items):
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
                 pick.sell = ""
@@ -785,7 +735,7 @@ class Advisor:
             n.strip() for n in advice.gained_augments if n.strip()))[:3] if chat else []
         if not screenshot or plan:
             advice.stat_anvils = advice.empower = False
-        if advice.items and (screenshot is None or plan):
+        if advice.items:
             self.last_items = (state.game_time, ", ".join(
                 f"{p.name} (sell {p.sell})" if p.sell else p.name for p in advice.items))
         return advice
@@ -804,7 +754,7 @@ class Advisor:
         Each stays identical for the whole game, so Claude Code can cache it: each request
         only adds the game state (+ screenshot) as new input.
         """
-        text = f"{self.system_text(mode, state)}\n\n{self.kits_text(state)}".strip()
+        text = f"{self.system_text(mode)}\n\n{self.kits_text(state)}".strip()
         path = Path(__file__).resolve().parent.parent / "cache" / f"system-prompt-{mode}.txt"
         path.parent.mkdir(exist_ok=True)
         if not path.exists() or path.read_text("utf-8") != text:
@@ -815,7 +765,8 @@ class Advisor:
             os.replace(tmp, path)
         return path
 
-    def _call_claude_code(self, state: GameState, content: list[dict], mode: str = "augments") -> Advice:
+    def _call_claude_code(self, state: GameState, content: list[dict], mode: str = "augments",
+                          effort: str | None = None) -> Advice:
         """One non-interactive Claude Code call (`claude -p`), signed in with your subscription.
 
         No tools, no session history, no project settings: just this question.
@@ -825,7 +776,7 @@ class Advisor:
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--json-schema", json.dumps(SCHEMA),
             "--system-prompt-file", str(self._system_file(state, mode)),
-            "--tools", "", "--model", self.cfg.claude_model, "--effort", self.cfg.effort,
+            "--tools", "", "--model", self.cfg.claude_model, "--effort", effort or self.cfg.effort,
             "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands",
             "--setting-sources", "",
         ]

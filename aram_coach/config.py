@@ -16,7 +16,9 @@ class Config:
     claude_model: str = "sonnet"         # sonnet (lighter on your limits) or opus
     effort: str = "low"                  # low = fastest (default); medium/high = more thorough but slower
     claude_path: str = ""                # empty = find it automatically
-    game_plan: bool = True               # on the loading screen: skill order + opening items
+    effort_dead: str = "medium"          # used when there is time: the first augment choice, and
+                                         # while you stay dead for a while. Same as effort = off
+    game_plan: bool = True               # on the loading screen: skill order + strong augments
                                          # (one automatic request, also warms up the cache)
 
     # Game
