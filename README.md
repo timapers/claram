@@ -20,8 +20,8 @@ OPENING ITEMS
 4. Maw of Malmortius  vs Xerath and Ezreal poke
 ```
 
-That loading-screen request also sends the fixed instructions, item list and kits once, so
-Claude has them cached before the first augment screen and your first F7 answers faster.
+That loading-screen request uses the same fixed instructions, augment list and kits as F7,
+so Claude has them cached before the first augment screen and your first F7 answers faster.
 
 ```
 ✻ CLARAM · EZREAL                                    4s
@@ -88,8 +88,9 @@ You can change them in `config.json` (`hotkey_augments`, `hotkey_items`, `hotkey
    items, inventory slots, KDA, level, gold, whether you're dead. It reads no game memory and
    sends no input to the game.
 2. **F7** takes a screenshot of the middle of your screen. Claude reads the cards and rates
-   each one. Claude gets the kits of all 10 champions with **exact scalings and cooldowns**
-   (LoL wiki), the **ARAM balance changes** per champion, your skill points and the augments
+   each one. Claude gets your champion's kit with **exact scalings and cooldowns** (LoL wiki),
+   short kits of the other 9 (what each ability does), the **ARAM balance changes** per
+   champion, your skill points and the augments
    you already have, plus **every Mayhem augment with its exact values** (LoL wiki, compact,
    cached for the whole game). It works out what each card adds with your current stats.
    Your own augments go along with their full exact text on every F7 and F8. It also checks
@@ -197,10 +198,15 @@ Everything goes through your **Claude subscription**; no API key is needed. Acco
 Anthropic, `claude -p` counts towards your normal limits (5-hour window and weekly limit),
 shared with the Claude app. You can see your usage on claude.ai under Settings → Usage.
 
-- The fixed instructions, the item list and the kits of the 10 champions (about 20,000 tokens)
-  are in one system prompt that stays the same for the whole game. Claude Code caches it, so
-  each request only adds about 2,500 new tokens (game state + screenshot), plus about 500
-  tokens of answer.
+- Each request gets only what it needs, in a system prompt that stays the same for the whole
+  game, so Claude Code caches it:
+  - F7 and the game plan: the augment instructions and every augment;
+  - F8: the item instructions and the item list. Items that don't suit your champion (e.g.
+    tank items for a mage) only have their name, price and recipe; if someone in the game
+    owns one, F8 adds its full text;
+  - both: your champion's full kit and short kits of the other 9.
+  Each request adds the game state (and a screenshot, at most 1000 px wide), plus about 500
+  tokens of answer. The game plan also gets the item instructions and list once.
 - Only your own key presses cost anything, plus the one game plan on the loading screen:
   typically 4–6 augment ratings and a few item requests per game.
 - Default `sonnet` on `low` (about 3.5 s per answer). More thorough? Set `"effort": "medium"`

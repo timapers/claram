@@ -605,11 +605,13 @@ def test_game_plan_on_the_loading_screen():
     assert "Request: GAME PLAN" in text and "loading screen" in text
     a = adv.advise(state, None, [], plan=True)
     assert a.plan and a.skill_order.startswith("max ") and a.items and not a.augments
-    # Other requests never carry a skill order, and the schema stays the same for every
-    # request (so the cached instructions are shared).
+    # Other requests never carry a skill order. The game plan uses the augment prompt (so it
+    # warms the cache for the first F7) and gets the item rules in its own message.
     assert adv.advise(make_state(), None, []).skill_order == ""
     assert "skill_order" in SCHEMA["required"]
-    assert adv._system_file(state).read_text("utf-8") == adv._system_file(make_state()).read_text("utf-8")
+    assert adv._system_file(state, "augments").read_text("utf-8") == \
+        adv._system_file(make_state(), "augments").read_text("utf-8")
+    assert "GAME PLAN request" in text and "ITEM requests" in text
 
 
 def test_pick_of_a_card_rerolled_after_the_rating_is_unknown():
@@ -1042,3 +1044,92 @@ def test_rating_that_arrives_after_the_pick_is_not_followed(monkeypatch):
     a._advise_now(make_state(level=11), app_mod.AUGMENTS)
     assert "rated_after_pick" in events and t.round is None and not a.armed
     assert t.owned == ["Big Shot"]
+
+
+# -- leaner context: each request gets only what it needs --------------------------
+LEAN_ITEMS = ["Infinity Edge (3450): 65 Attack Damage, 25% Critical Strike Chance. Perfection: more crit damage"
+              " | from B. F. Sword + Pickaxe",
+              "Moonstone Renewer (2200): 25 Ability Power, 125% Base Mana Regen, 8% Heal and Shield Power."
+              " Starlit Grace: heals allies",
+              "Randuin's Omen (2700): 350 Health, 75 Armor. Humility: less crit damage taken",
+              "Plated Steelcaps (1200): 25 Armor. Plating: less damage from attacks | from Boots + Cloth Armor",
+              "Mejai's Soulstealer (1500): Glory: stacks on takedowns",
+              "[component] B. F. Sword (1300)"]
+
+
+class _Champs:
+    def tags(self, name):
+        return {"Ezreal": ["Marksman", "Mage"]}.get(name, [])
+
+    def kit(self, name):
+        return "Ezreal: Q Mystic Shot (+ 130% AD) (+ 15% AP) on-hit | W (+ 100% bonus AD) (+ 80% AP)"
+
+    def brief(self, name):
+        return f"{name} (short)"
+
+
+def test_items_prompt_has_no_augment_list_and_augment_prompt_no_items():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", augments={"Firebrand": "Gold: Burn on-hit."})
+    aug, items = adv.system_text("augments", make_state()), adv.system_text("items", make_state())
+    assert "- Firebrand [G]" in aug and "Infinity Edge" not in aug and "ITEM requests" not in aug
+    assert "Firebrand" not in items and "Infinity Edge" in items and "AUGMENT requests" not in items
+    assert "greyed out" in aug and "Never sell boots whose defense this game needs" in items
+
+
+def test_game_plan_runs_on_the_augment_prompt_with_items_in_its_message():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", augments={"Firebrand": "Gold: Burn on-hit."})
+    text = adv._user_content(make_state(level=1, game_time=0.0), None, [], plan=True)[-1]["text"]
+    assert "skill_order" in text and "Infinity Edge" in text and "Request: GAME PLAN" in text
+    assert "skill_order" not in adv.system_text("augments")
+
+
+def test_off_class_items_lose_their_stats_for_this_champion():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", champions=_Champs())
+    items = adv.system_text("items", make_state())
+    assert "Infinity Edge (3450): 65 Attack Damage" in items          # marksman item
+    assert "Randuin's Omen (2700)\n" in items and "Humility" not in items   # tank item: short
+    assert "Plated Steelcaps (1200): 25 Armor" in items                 # boots stay full
+    assert "Mejai's Soulstealer (1500): Glory" in items                 # no plain stats: full
+    assert "Moonstone Renewer (2200): 25 Ability Power" in items        # Ezreal scales with AP
+
+
+def test_unknown_champion_keeps_the_full_item_list():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?")
+    assert "Humility" in adv.system_text("items", make_state())
+
+
+def test_an_enemy_item_without_stats_in_the_list_gets_its_text_with_f8():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", champions=_Champs())
+    state = make_state()
+    state.enemies[0].items.append("Randuin's Omen")
+    text = adv._user_content(state, None, [])[-1]["text"]
+    assert "listed without stats above:\n- Randuin's Omen (2700): 350 Health, 75 Armor" in text
+    assert "listed without stats" not in adv._user_content(state, b"jpeg", [])[-1]["text"]
+
+
+def test_only_your_own_champion_gets_the_full_kit():
+    adv = Advisor(Config(dry_run=True), [], "?", champions=_Champs())
+    kits = adv.kits_text(make_state())
+    assert "YOUR CHAMPION\nEzreal: Q Mystic Shot (+ 130% AD)" in kits
+    assert "Zed (short)" in kits and "Zed:" not in kits
+
+
+def test_champion_stat_groups():
+    from aram_coach.items import champion_stat_groups, fits
+    assert champion_stat_groups(["Mage"]) == {"ap"}
+    assert "tank" in champion_stat_groups(["Mage"], "Q (+ 60% AP) (+ 6% bonus health) (+ 40% AP)")
+    assert champion_stat_groups([], "") == set()
+    assert fits("Randuin's Omen (2700): 350 Health, 75 Armor", set())        # unknown: full
+    assert not fits("Randuin's Omen (2700): 350 Health, 75 Armor", {"ap"})
+    assert not fits("Lord Dominik's Regards (3100): 35 Attack Damage, 35% Armor Penetration", {"tank", "ap"})
+
+
+def test_short_kit_format():
+    from aram_coach.champions import format_brief
+    champ = {"name": "Zed", "tags": ["Assassin"], "partype": "Energy",
+             "passive": {"name": "Contempt for the Weak", "description": "Attacks deal <b>bonus</b> magic damage."},
+             "spells": [{"name": "Razor Shuriken", "description": "x " * 200}]}
+    text = format_brief(champ, "dmg dealt 105%")
+    assert text.startswith("Zed (Assassin), resource: Energy. ARAM balance: dmg dealt 105%")
+    assert "P Contempt for the Weak: Attacks deal bonus magic damage." in text
+    assert len(text.split("Q Razor Shuriken: ")[1]) <= 165
