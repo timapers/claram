@@ -735,6 +735,62 @@ def test_screen_gone_after_a_probable_pick_is_that_pick():
     assert t.classify(shot.thumb(), thumb(screen([4, 5, 6], (200, 30, 30))), None) == (HIDDEN, None)
 
 
+def test_probable_pick_at_an_earlier_look_is_kept(monkeypatch):
+    """Varus game: Typhoon clicked, the second look gave a probable pick ([0.14, 0.56, 0.28]),
+    the third less (the screen animating). Only the last look counted, so the pick was lost:
+    the later clicks found the cards gone and the level 15 augment stayed 'not picked yet'."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.gamelog = type("G", (), {"event": lambda self, event, **kw: events.append(event)})()
+    a.post = lambda *args, **kw: None
+    a._grab_chat = lambda *args, **kw: None
+    a._announce_pick = lambda name: events.append(("announced", name))
+    a._after_pick = lambda: None
+    dimmed = Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.45)   # ~0.30: probable
+    looks = iter([dimmed, screen([1, 2, 3]), screen([1, 2, 3])])
+    monkeypatch.setattr(app_mod.capture, "grab_center", lambda monitor=1: Shot(next(looks), 100, 50))
+    monkeypatch.setattr(app_mod.time, "sleep", lambda s: None)
+    a._resolve_click(2, shot.thumb())
+    assert t.round is not None and t.round.maybe == 2 and "pick_probable" in events
+    # The next click finds the cards gone: that card was picked.
+    gone = Image.new("RGB", (W, H), (90, 90, 90))
+    monkeypatch.setattr(app_mod.capture, "grab_center", lambda monitor=1: Shot(gone, 100, 50))
+    a._resolve_click(2, thumb(gone))
+    assert t.owned == ["C (probably)"] and ("announced", "C (probably)") in events
+
+
+def test_hide_click_right_after_a_probable_pick_keeps_that_pick(monkeypatch):
+    """Azir game: ADAPt clicked ([0.29, 0.31, 0.21]: probable), then at once the hide button.
+    That click's check saw the screen closed before the first check had marked ADAPt, took it
+    for hidden, and the level 11 augment became 'unknown'."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.gamelog = type("G", (), {"event": lambda self, event, **kw: events.append(event)})()
+    a.post = lambda *args, **kw: None
+    a._grab_chat = lambda *args, **kw: None
+    a._announce_pick = lambda name: events.append(("announced", name))
+    a._announce_hidden = lambda: events.append("announced hidden")
+    a._after_pick = lambda: None
+    dimmed = Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.45)   # ~0.30: probable
+    closed = screen([4, 5, 6], (200, 30, 30))
+    grabs = []
+
+    def grab(monitor=1):
+        grabs.append(1)
+        if len(grabs) == 1:                       # the card click, first look: probable
+            return Shot(dimmed, 100, 50)
+        if len(grabs) == 2:                       # the hide click is checked in between
+            a._resolve_click(None, shot.thumb(), False)
+        return Shot(closed, 100, 50)
+    monkeypatch.setattr(app_mod.capture, "grab_center", grab)
+    monkeypatch.setattr(app_mod.time, "sleep", lambda s: None)
+    a._resolve_click(0, shot.thumb())
+    assert t.owned == ["A (probably)"] and ("announced", "A (probably)") in events
+    assert "announced hidden" not in events
+
+
 def test_new_screen_after_a_probable_pick_notes_that_card():
     t, _ = make_tracker()
     t.mark_maybe(1)
@@ -850,6 +906,7 @@ def _bare_app(tracker):
     a = object.__new__(app_mod.App)
     a.cfg, a.ui, a.state = Config(dry_run=True), _queue.Queue(), make_state()
     a.tracker, a.track_lock = tracker, _threading.RLock()
+    a.checks_done = _threading.Condition(a.track_lock)
     a.checks, a.armed, a.queued = 0, False, None
     a.running_auto, a.side_busy = False, False
     a.call_lock = _threading.Lock()
@@ -1079,6 +1136,32 @@ def test_reminder_names_the_level_only_near_an_augment_level():
     assert t.reminder() == "⚠ Augment not picked yet?"
     t.round.level = 16
     assert t.reminder() == "⚠ Level 15 augment not picked yet?"
+
+
+def test_f8_right_after_a_pick_waits_for_the_click_check():
+    """Ezreal game: F8 half a second after clicking Recursion asked with 'none yet', because
+    the click was still being checked."""
+    from aram_coach import app as app_mod
+    t, _ = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.advisor = Advisor(Config(dry_run=True), [], "?")
+    a.pending_chat, a.bought = None, {}
+    asked = []
+    real = a.advisor.advise
+    a.advisor.advise = lambda state, jpeg, owned, *args, **kw: (asked.append(list(owned)),
+                                                                 real(state, jpeg, owned, *args, **kw))[1]
+    a.checks = 1                                  # the click on the card is still being checked
+
+    def pick():
+        time.sleep(0.2)
+        with a.checks_done:
+            t.record_pick(1)
+            a.checks -= 1
+            a.checks_done.notify_all()
+    threading.Thread(target=pick, daemon=True).start()
+    a.call_lock.acquire()
+    a._advise_now(make_state(), app_mod.ITEMS)
+    assert asked == [["B"]]
 
 
 def test_rating_that_arrives_after_the_pick_is_not_followed(monkeypatch):

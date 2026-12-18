@@ -429,8 +429,8 @@ class App:
             self.request(kind)
 
     def _wait_for_checks(self) -> None:
-        """A reroll (or pick) clicked just before F7 is still being checked: wait for it, so
-        the screenshot shows the new card and the question knows it was rerolled."""
+        """A reroll (or pick) clicked just before F7 or F8 is still being checked: wait for it,
+        so the screenshot shows the new card and the question knows the reroll or the pick."""
         with self.checks_done:
             self.checks_done.wait_for(lambda: self.checks == 0, timeout=CHECKS_WAIT_S)
 
@@ -449,8 +449,10 @@ class App:
         shot, screenshot, shot_at = None, "", 0.0
         try:
             jpeg = None
+            # Also for F8: Ezreal game, F8 half a second after clicking Recursion asked
+            # with "none yet", as the click was still being checked.
+            self._wait_for_checks()
             if kind == AUGMENTS:
-                self._wait_for_checks()
                 shot_at = time.monotonic()
                 shot = capture.grab_center(self.cfg.monitor)
                 with self.track_lock:
@@ -772,7 +774,7 @@ class App:
 
     def _resolve_click(self, idx: int | None, before, may_reroll: bool = True) -> None:
         try:
-            result, card, name, maybe = None, None, None, None
+            result, card, name, maybe, maybe_round = None, None, None, None, None
             for delay in (0.8, 0.9, 1.2):  # animations (e.g. a card flipping): look up to 3 times
                 time.sleep(delay)
                 after = capture.grab_center(self.cfg.monitor).thumb()
@@ -788,10 +790,11 @@ class App:
                                        changes=self.tracker.last_changes, result=result)
                     # Act on the result while still holding the lock: no other click in between.
                     if result == MAYBE:  # keep looking: it may still close all the way
-                        maybe, result = card, None
-                        if delay == 1.2:
-                            self.tracker.mark_maybe(card)
-                            name = self.tracker.round.cards[card].name
+                        # Marked right away, not after the last look: Azir game, ADAPt clicked
+                        # and then the hide button; that click's check saw the screen close
+                        # first and took it for hidden, so the pick became 'unknown'.
+                        self.tracker.mark_maybe(card)
+                        maybe, maybe_round, result = card, self.tracker.round, None
                     elif result == PICKED:
                         name = self.tracker.record_pick(card)
                     elif result == PROBABLE:
@@ -802,6 +805,14 @@ class App:
                         self.tracker.note_reroll(card, after)
                 if result:
                     break
+            if not result and maybe is not None:
+                # A probable pick at any look counts, not only at the last one: Varus game,
+                # Typhoon gave [0.14, 0.56, 0.28] at the second look and less at the third
+                # (the screen animating), and the pick was lost for the rest of the game.
+                with self.track_lock:
+                    r = self.tracker.round
+                    if r is maybe_round and self.tracker.is_open() and r.maybe == maybe:
+                        name = r.cards[maybe].name
             if result == PICKED:
                 self._announce_pick(name)
                 self._after_pick()
