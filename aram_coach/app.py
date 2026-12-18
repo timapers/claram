@@ -43,7 +43,7 @@ log = logging.getLogger("aram_coach")
 def load_saved_augments(path, key: list[str], started: float) -> dict | None:
     """Augments saved earlier in this same game (the coach was restarted mid-game).
 
-    Same game = same players and champions, and it started at the same moment (with some
+    Same game = same players, and it started at the same moment (with some
     margin for pauses and lag).
     """
     try:

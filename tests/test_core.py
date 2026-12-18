@@ -1,5 +1,6 @@
-import time
 import sys
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -395,9 +396,56 @@ def test_same_game_after_restart_restores_augments(tmp_path):
     t2 = AugmentTracker()
     t2.restore(saved)
     assert t2.owned == ["A"] and t2.owned_for_advice() == ["A (quest)"]
-    assert load_saved_augments(path, key, 5000.0) is None               # later game, same champs
+    assert load_saved_augments(path, key, 5000.0) is None               # later game, same players
     other = data | {"allPlayers": data["allPlayers"][:-1]}
     assert load_saved_augments(path, game_key(other), 1030.0) is None   # other players
+
+
+def test_a_champion_that_transforms_is_not_a_new_game():
+    """The API calls Gnar "Mega Gnar" while he is transformed. That once looked like a new game
+    every time, and the coach forgot the player's augments and its own advice."""
+    import json
+    from aram_coach import app as app_mod
+    small = mock_live_client.snapshot()
+    foe = next(i for i, p in enumerate(small["allPlayers"])
+               if p["team"] != small["allPlayers"][0]["team"])
+    small["allPlayers"][foe]["championName"] = "Gnar"
+    mega = json.loads(json.dumps(small))
+    mega["allPlayers"][foe]["championName"] = "Mega Gnar"
+    later = json.loads(json.dumps(small))
+
+    a = object.__new__(app_mod.App)
+    t0 = float(small["gameData"]["gameTime"])
+    frames = []
+    for i, frame in enumerate((small, mega, small, mega)):
+        frame = json.loads(json.dumps(frame))
+        frame["gameData"]["gameTime"] = t0 + 100 + i
+        frames.append(frame)
+    later["gameData"]["gameTime"] = 0.0                  # next game, same ten players
+    started = []
+
+    def start(data, state, key):
+        started.append(state.game_time)
+        a.in_game, a.game_key = True, key
+
+    a.live = type("L", (), {"all_game_data": lambda self: frames.pop(0)})()
+    a.item_kinds, a.game_key, a.in_game = {}, None, False
+    a.last_game_time, a.last_seen, a.was_dead = 0.0, 0.0, False
+    a.cfg, a.tracker, a.track_lock = Config(dry_run=True), AugmentTracker(), threading.RLock()
+    a.gamelog = type("G", (), {"update": lambda self, *args: None,
+                               "event": lambda self, *args, **kw: None})()
+    a._start_game = start
+    a._log_changes = a._show_reminder = a._save_augments = lambda *args: None
+    a.post = lambda *args: None
+    a.overlay = type("O", (), {"root": type("R", (), {"after": None})()})()
+
+    frames.append(later)
+    for _ in range(4):
+        a._tick()
+        assert "Gnar" in [p.champion for p in a.state.enemies + a.state.allies]   # finds his kit
+    assert started == [t0 + 100]
+    a._tick()
+    assert started == [t0 + 100, 0.0]
 
 
 def test_late_game_only_with_finished_items():

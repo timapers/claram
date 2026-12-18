@@ -13,6 +13,8 @@ STAT_KEYS = [
 # The API gives these as a fraction (0.125 = 12.5% life steal): rounded to whole numbers
 # they would always read 0.
 PERCENT_STATS = {"lifeSteal", "omnivamp"}
+# Champions the API renames while they are transformed: same champion, same kit.
+FORM_NAMES = {"Mega Gnar": "Gnar"}
 
 
 def _stat(key: str, label: str, value: float) -> str:
@@ -92,6 +94,11 @@ class GameState:
         return "\n".join(lines)
 
 
+def _champion(raw: dict) -> str:
+    name = raw.get("championName") or raw.get("rawChampionName") or "?"
+    return FORM_NAMES.get(name, name)
+
+
 def _player(raw: dict, is_small: Callable[[dict], bool] | None = None) -> Player:
     scores = raw.get("scores") or {}
     spells_raw = raw.get("summonerSpells") or {}
@@ -103,7 +110,7 @@ def _player(raw: dict, is_small: Callable[[dict], bool] | None = None) -> Player
              if is_small and not i.get("consumable") and 0 <= int(i.get("slot", 6)) <= 5
              and is_small(i)]
     return Player(
-        champion=raw.get("championName") or raw.get("rawChampionName") or "?",
+        champion=_champion(raw),
         team=raw.get("team", "?"),
         level=int(raw.get("level") or 0),
         kills=int(scores.get("kills") or 0),
@@ -151,12 +158,13 @@ def parse(data: dict, is_small: Callable[[dict], bool] | None = None) -> GameSta
 
 
 def game_key(data: dict) -> list[str]:
-    """Identifies a game: you and the champions of all players. The same game after a restart
-    of the coach (or a short gap in the API) gives the same key."""
+    """Identifies a game: you and all players. The same game after a restart of the coach (or a
+    short gap in the API) gives the same key. Without champions, because their names can change
+    during a game (Gnar <-> Mega Gnar). A next game with the same ten players is told apart by
+    its game time (App._tick) or its start time (load_saved_augments)."""
     active = data.get("activePlayer") or {}
     me = active.get("riotId") or active.get("summonerName") or "?"
-    players = sorted(f"{p.get('riotId') or p.get('summonerName')}:{p.get('championName')}"
-                     for p in data.get("allPlayers") or [])
+    players = sorted(str(p.get("riotId") or p.get("summonerName")) for p in data.get("allPlayers") or [])
     return [str((data.get("gameData") or {}).get("gameMode")), me, *players]
 
 
