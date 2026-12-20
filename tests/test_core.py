@@ -126,6 +126,41 @@ def test_no_selling_while_a_slot_is_free():
     assert "A free slot is never a reason to sell" in adv.system
 
 
+def test_one_anti_heal_is_enough():
+    """Garen, 20 December: Thornmail ("wounds") advised twice next to Chempunk Chainsword."""
+    from aram_coach.advisor import ItemPick
+    items = ["Chempunk Chainsword (3000): 45 Attack Damage. Hackshorn: applies 40% Wounds | "
+             "from Executioner's Calling + Giant's Belt",
+             "Thornmail (2450): 75 Armor. Thorns: apply 40% Wounds | from Bramble Vest + Chain Vest",
+             "Death's Dance (3300): 60 Attack Damage, 50 Armor | from Pickaxe + Chain Vest",
+             "Frozen Heart (2500): 65 Armor | from Glacial Buckler + Chain Vest",
+             "[component] Bramble Vest (800) | from Cloth Armor + Cloth Armor",
+             "[component] Executioner's Calling (800) | from Long Sword"]
+    adv = Advisor(Config(dry_run=True), items, "?")
+    assert set(adv.heal_of) == {"Chempunk Chainsword", "Thornmail", "Bramble Vest",
+                                "Executioner's Calling"}
+    assert "Wounds (anti-heal) don't stack" in adv.system
+    assert "Anti-heal items (Wounds don't stack" in adv.system
+    state = make_state()
+    state.me.items = ["Plated Steelcaps", "Sterak's Gage", "Chempunk Chainsword", "Black Cleaver"]
+    state.me.slots_used = 4
+    assert "Chempunk Chainsword (Anti-heal (Wounds don't stack): no Thornmail)" in adv.limits_text(state)
+    # Selling the held one only two items later doesn't count: Thornmail first holds both.
+    advice = Advice(items=[ItemPick(name="Death's Dance", reason=""),
+                           ItemPick(name="Thornmail", reason="wounds"),
+                           ItemPick(name="Frozen Heart", reason="", sell="Chempunk Chainsword")])
+    assert adv._limit_conflicts(advice, state, adv.heal_of) == ["Thornmail (holds Chempunk Chainsword)"]
+    # A swap is fine, and its sale stays even with a free slot.
+    advice = Advice(items=[ItemPick(name="Thornmail", reason="", sell="Chempunk Chainsword")])
+    assert adv._limit_conflicts(advice, state, adv.heal_of) == []
+    adv._drop_needless_sells(advice, state)
+    assert advice.items[0].sell == "Chempunk Chainsword"
+    # A held component of the advised item is fine.
+    state.me.items = ["Bramble Vest"]
+    advice = Advice(items=[ItemPick(name="Thornmail", reason="")])
+    assert adv._limit_conflicts(advice, state, adv.heal_of) == []
+
+
 def test_finished_items_carry_stats_and_passives():
     from aram_coach.items import describe
     hexoptics = {"plaintext": "", "description":

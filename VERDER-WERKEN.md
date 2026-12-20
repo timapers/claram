@@ -28,7 +28,7 @@ Tests draaien (na minstens één keer `start.bat`):
 .venv\Scripts\python -m pytest -q tests
 ```
 
-Er horen 78 tests te slagen.
+Er horen 79 tests te slagen.
 
 ## Doel
 
@@ -97,6 +97,13 @@ meer na te gaan: die log is weg, en de fout was in nagebootste situaties niet te
   gaf de coach Big Shot nog "good" naast Tap Dancer. Zulke paren staan in `EXCLUSIVE` in
   `advisor.py`: de prompt noemt ze, de pool telt de andere niet mee, en een kaart die botst met een
   augment die je al hebt, wordt altijd rood. Komt er zo'n paar bij, voeg het daar toe.
+
+**Eén anti-heal is genoeg**
+- Garen, 20 december: met Chempunk Chainsword al in bezit raadde F8 twee keer Thornmail aan ("wounds").
+  Anti-heal-items (alles met "Wounds" in de tekst, plus Executioner's Calling, Bramble Vest en Oblivion
+  Orb) vormen nu een groep zoals de item-limieten (`heal_of`): een tweede wordt weggelaten, tenzij
+  hetzelfde advies het eerste verkoopt. Een verkoop telt voortaan alleen bij hetzelfde of een eerder
+  item in de koopvolgorde (dat geldt ook voor de shop-limieten).
 
 ## Nu te doen
 

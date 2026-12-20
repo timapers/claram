@@ -43,6 +43,21 @@ RATINGS = ("good", "ok", "bad")   # green = take, yellow = probably reroll, red 
 EXCLUSIVE: list[set[str]] = [{"Tap Dancer", "Big Shot"}]
 
 
+# Wounds don't stack: one anti-heal item is enough (Garen, 20 December: Thornmail advised next
+# to Chempunk Chainsword). The finished ones are found through "Wounds" in their text; the
+# components have no text in the list.
+ANTI_HEAL = "Anti-heal (Wounds don't stack)"
+ANTI_HEAL_COMPONENTS = ("Executioner's Calling", "Bramble Vest", "Oblivion Orb")
+
+
+def anti_heal_items(items: list[str]) -> list[str]:
+    """The item lines' names that apply Wounds."""
+    names = [line.split(" (", 1)[0] for line in items
+             if not line.startswith(COMPONENT) and "Wounds" in line.split(" | from ", 1)[0]]
+    parts = {line[len(COMPONENT):].split(" (", 1)[0] for line in items if line.startswith(COMPONENT)}
+    return names + [c for c in ANTI_HEAL_COMPONENTS if c in parts]
+
+
 def excluded_by(owned: list[str] | None) -> dict[str, str]:
     """Augment -> the owned augment it can't be combined with."""
     mine = {_norm(o): o for o in owned or []}
@@ -255,6 +270,9 @@ healing, armor vs AD, MR vs AP, tenacity vs CC). Use exact item names from the i
 Guardian Angel cannot). No items the player already has. Look at the allies' items too: \
 don't duplicate what the team already covers (e.g. a second anti-heal) unless it clearly \
 helps.
+- Wounds (anti-heal) don't stack: one anti-heal item is enough. With one, never advise \
+another (e.g. Thornmail next to Chempunk Chainsword), unless that same item sells the held \
+one, and don't name Wounds as the reason to buy an item then.
 - boots: without tier-2 boots, include the best ones for THIS game, usually as the 1st or \
 2nd item (Berserker's Greaves for attack speed, Plated Steelcaps vs auto-attack damage, \
 Mercury's Treads vs CC or magic damage, Sorcerer's Shoes for mages, Ionian Boots for \
@@ -319,7 +337,8 @@ def _augment_list(augments: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _item_block(items: list[str], patch: str, limits: dict[str, list[str]] | None = None) -> str:
+def _item_block(items: list[str], patch: str, limits: dict[str, list[str]] | None = None,
+                anti_heal: list[str] | None = None) -> str:
     """Item list, components and item limits. Every item with its stats: augments can make an
     unusual build (tank items on a mage) the best one."""
     finished = [line for line in items if not line.startswith(COMPONENT)]
@@ -335,6 +354,10 @@ def _item_block(items: list[str], patch: str, limits: dict[str, list[str]] | Non
                  "item). Never advise an item of a group the player already holds an item of, "
                  "unless that same advice sells the held one; never advise two items of one "
                  "group:\n" + "\n".join(f"- {g}: {', '.join(names)}" for g, names in sorted(limits.items())))
+    if anti_heal:
+        text += ("\n\nAnti-heal items (Wounds don't stack: one per player is enough; with one, "
+                 "never advise another unless that same advice sells the held one): "
+                 + ", ".join(anti_heal))
     return text
 
 
@@ -401,6 +424,8 @@ class Advisor:
         self.item_crit = item_crit or {}  # item name -> crit chance (0.25 = 25%)
         # item name -> its limit group (only one item per group, e.g. Fatality)
         self.limit_of = {n: g for g, names in (item_limits or {}).items() for n in names}
+        # item name -> ANTI_HEAL (not a shop limit, but a second one adds nothing)
+        self.heal_of = {n: ANTI_HEAL for n in anti_heal_items(items)}
         self._items, self._patch = items, patch
         self._augments, self._limits = augments, item_limits
         self.book = AugmentBook(augments)
@@ -421,7 +446,8 @@ class Advisor:
         """Every instruction, the full item list and all augments (for tests and tools; the
         requests themselves get only the part they need, see system_text)."""
         parts = [COMMON_RULES, AUGMENT_RULES, ITEM_RULES, PLAN_RULES,
-                 _item_block(self._items, self._patch, self._limits), _augment_block(self._augments)]
+                 _item_block(self._items, self._patch, self._limits, list(self.heal_of)),
+                 _augment_block(self._augments)]
         return "\n".join(p for p in parts if p).strip()
 
     def system_text(self, mode: str) -> str:
@@ -430,7 +456,8 @@ class Advisor:
         if mode == "augments":
             parts = [COMMON_RULES, AUGMENT_RULES, _augment_block(self._augments)]
         else:
-            parts = [COMMON_RULES, ITEM_RULES, _item_block(self._items, self._patch, self._limits)]
+            parts = [COMMON_RULES, ITEM_RULES,
+                     _item_block(self._items, self._patch, self._limits, list(self.heal_of))]
         return "\n".join(p for p in parts if p).strip()
 
     def reset(self) -> None:
@@ -589,12 +616,13 @@ class Advisor:
         """Which limit groups the player's items already fill (e.g. Black Cleaver: no
         Serylda's Grudge). Empty if none."""
         held = []
-        for item in dict.fromkeys(state.me.items):
-            group = self.limit_of.get(item)
+        for item, groups in ((i, g) for i in dict.fromkeys(state.me.items)
+                             for g in (self.limit_of, self.heal_of)):
+            group = groups.get(item)
             if not group:
                 continue
             upgrades = set(self.recipes.built_from(item))
-            others = [n for n, g in self.limit_of.items()
+            others = [n for n, g in groups.items()
                       if g == group and n != item and n not in upgrades and n in self.recipes.finished]
             if others:
                 held.append(f"{item} ({group}: no {', '.join(sorted(others))}"
@@ -610,41 +638,48 @@ class Advisor:
         """No selling while a slot is still free at that point of the buy order (Caitlyn,
         20 December: 5/6 slots and "Bloodthirster, sell Rapid Firecannon"). Bought in order,
         each item without a sale takes a slot. A sale stays when the shop needs it: the sold
-        item is in the same limit group (Lord Dominik's Regards -> Mortal Reminder)."""
+        item is in the same limit group (Lord Dominik's Regards -> Mortal Reminder) or both
+        are anti-heal (Chempunk Chainsword -> Thornmail)."""
         used = state.me.slots_used
         for pick in advice.items:
             if pick.name.lower() == "keep build":
                 continue
             if used < 6:
-                group = self.limit_of.get(pick.name) if self.limit_of else None
                 sold = [s.strip() for s in re.split(r",| and ", pick.sell) if s.strip()]
-                if pick.sell and not (group and any(self.limit_of.get(s) == group for s in sold)):
+                needed = any(g.get(pick.name) and any(g.get(s) == g[pick.name] for s in sold)
+                             for g in (self.limit_of, self.heal_of))
+                if pick.sell and not needed:
                     log.info("Sell dropped, a slot is still free: %s (sell %s)", pick.name, pick.sell)
                     pick.sell = ""
                 if not pick.sell:
                     used += 1
             # A full inventory: the advised sale makes room (or Claude left it out).
 
-    def _limit_conflicts(self, advice: Advice, state: GameState) -> list[str]:
+    def _limit_conflicts(self, advice: Advice, state: GameState,
+                         groups: dict[str, str] | None = None) -> list[str]:
         """Advised items the shop would refuse: a second item of a limit group (Black
-        Cleaver held -> no Serylda's Grudge), unless the advice sells the held one, or the held
-        one is a component that builds into it."""
-        sold = {s.strip().lower() for p in advice.items for s in re.split(r",| and ", p.sell) if s.strip()}
-        taken: dict[str, str] = {}  # group -> item already held or advised
+        Cleaver held -> no Serylda's Grudge), unless that item or one before it in the buy
+        order sells the held one, or the held one is a component that builds into it.
+        groups: item -> group (default the shop's limits; also used for anti-heal)."""
+        groups = self.limit_of if groups is None else groups
+        taken: dict[str, list[str]] = {}  # group -> items held or advised
         for item in state.me.items:
-            group = self.limit_of.get(item)
-            if group and item.lower() not in sold:
-                taken.setdefault(group, item)
+            if groups.get(item):
+                taken.setdefault(groups[item], []).append(item)
         bad = []
         for pick in advice.items:
-            group = self.limit_of.get(pick.name)
+            for sold in (s.strip().lower() for s in re.split(r",| and ", pick.sell) if s.strip()):
+                for names in taken.values():
+                    names[:] = [n for n in names if n.lower() != sold]
+            group = groups.get(pick.name)
             if not group:
                 continue
-            holder = taken.get(group)
-            if holder and holder != pick.name and pick.name not in self.recipes.built_from(holder):
+            holder = next((h for h in taken.get(group, []) if h != pick.name
+                           and pick.name not in self.recipes.built_from(h)), None)
+            if holder:
                 bad.append(f"{pick.name} (holds {holder})")
                 continue
-            taken[group] = pick.name
+            taken.setdefault(group, []).append(pick.name)
         return bad
 
     def _user_content(self, state: GameState, screenshot: bytes | None,
@@ -783,11 +818,11 @@ class Advisor:
             if dropped:
                 log.warning("Advice named items that don't exist on ARAM, left out: %s", dropped)
                 advice.items = [p for p in advice.items if p.name not in dropped]
-        if self.limit_of and advice.items:
-            refused = self._limit_conflicts(advice, state)
+        for groups, why in ((self.limit_of, "the shop would refuse (item limit)"),
+                            (self.heal_of, "a second anti-heal")):
+            refused = self._limit_conflicts(advice, state, groups) if groups and advice.items else []
             if refused:
-                log.warning("Advice named items the shop would refuse (item limit), left out: %s",
-                            refused)
+                log.warning("Advice named %s, left out: %s", why, refused)
                 names = {r.split(" (holds ")[0] for r in refused}
                 advice.items = [p for p in advice.items if p.name not in names]
         advice.items = advice.items[:3]  # the 4th was a spare for one left out above
