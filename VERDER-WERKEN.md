@@ -28,7 +28,7 @@ Tests draaien (na minstens één keer `start.bat`):
 .venv\Scripts\python -m pytest -q tests
 ```
 
-Er horen 76 tests te slagen.
+Er horen 77 tests te slagen.
 
 ## Doel
 
@@ -83,6 +83,14 @@ meer na te gaan: die log is weg, en de fout was in nagebootste situaties niet te
   laadscherm werkt door. Dit is een argument voor stap 2 (routes).
 - Sommige F8's duren nog 8 à 10 s, telkens als Sonnet lang nadenkt (500 à 600 denktokens). Dat is
   nog niet onderzocht.
+
+**Caitlyn-game van 20 december**
+- Schemafix bevestigd in een echte game: 0 afkeuringen, F7 3,8 à 4,5 s (één keer 8,4 s door lang
+  nadenken).
+- F8 met 5/6 slots gaf "Bloodthirster, sell Rapid Firecannon". Dat was geen late-game-aanvraag:
+  Sonnet ruilde zelf een crit-item omdat de crit op 100% stond. Nu valt een verkoop weg zolang er op
+  dat punt van de koopvolgorde nog een slot vrij is (`_drop_needless_sells`), behalve als de shop
+  ze nodig heeft (zelfde limietgroep). De regel staat ook in de prompt.
 
 ## Nu te doen
 

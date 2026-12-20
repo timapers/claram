@@ -100,6 +100,32 @@ def test_advice_never_asks_for_a_second_item_of_a_limit_group():
     assert "it can still become Lord Dominik's Regards, Serylda's Grudge" in adv.limits_text(state)
 
 
+def test_no_selling_while_a_slot_is_free():
+    """Caitlyn, 20 December: 5/6 slots and "Bloodthirster, sell Rapid Firecannon"."""
+    from aram_coach.advisor import ItemPick
+    adv = Advisor(Config(dry_run=True), LIMIT_ITEMS, "?", item_limits=LIMITS)
+    state = make_state()
+    state.me.items = ["Berserker's Greaves", "Infinity Edge", "Phantom Dancer",
+                      "Rapid Firecannon", "Black Cleaver"]
+    state.me.slots_used = 5
+    advice = Advice(items=[
+        ItemPick(name="Bloodthirster", reason="", sell="Rapid Firecannon"),
+        ItemPick(name="Maw of Malmortius", reason="", sell="Phantom Dancer"),
+        ItemPick(name="Mercury's Treads", reason="", sell="Berserker's Greaves")])
+    adv._drop_needless_sells(advice, state)
+    assert [p.sell for p in advice.items] == ["", "Phantom Dancer", "Berserker's Greaves"]
+    # A sale the shop needs (same limit group) stays, even with a free slot.
+    advice = Advice(items=[ItemPick(name="Serylda's Grudge", reason="", sell="Black Cleaver")])
+    adv._drop_needless_sells(advice, state)
+    assert advice.items[0].sell == "Black Cleaver"
+    # A full inventory keeps its sales; so does the late game.
+    state.me.slots_used = 6
+    advice = Advice(items=[ItemPick(name="Bloodthirster", reason="", sell="Rapid Firecannon")])
+    adv._drop_needless_sells(advice, state)
+    assert advice.items[0].sell == "Rapid Firecannon"
+    assert "A free slot is never a reason to sell" in adv.system
+
+
 def test_finished_items_carry_stats_and_passives():
     from aram_coach.items import describe
     hexoptics = {"plaintext": "", "description":

@@ -241,8 +241,10 @@ helps.
 Mercury's Treads vs CC or magic damage, Sorcerer's Shoes for mages, Ionian Boots for \
 ability haste). Basic Boots in the inventory: upgrade them soon. Skip boots only for a \
 champion that barely needs them (e.g. Cassiopeia).
-- sell (per item): if buying needs a free slot and the inventory is (or will be) full, the \
-exact name of the item to sell; otherwise empty. Sell what adds least now: first starter \
+- sell (per item): only when no slot is free at that point of the buy order (count the \
+slots: with 5/6 the 1st item fits, the 2nd needs a sale; components it builds from free \
+their slot), the exact name of the item to sell; otherwise empty. A free slot is never a \
+reason to sell, also not with crit at the cap. Sell what adds least now: first starter \
 items (Doran's, Guardian's), then the weakest item for this game; boots only very late. \
 Never sell boots whose defense this game needs (Plated Steelcaps vs physical auto attacks, \
 Mercury's Treads vs CC or magic damage). Never sell an item a quest augment still needs. \
@@ -584,6 +586,25 @@ class Advisor:
                 "another one of a group, the held one must be sold in the same advice): "
                 + "; ".join(held) + ".")
 
+    def _drop_needless_sells(self, advice: Advice, state: GameState) -> None:
+        """No selling while a slot is still free at that point of the buy order (Caitlyn,
+        20 December: 5/6 slots and "Bloodthirster, sell Rapid Firecannon"). Bought in order,
+        each item without a sale takes a slot. A sale stays when the shop needs it: the sold
+        item is in the same limit group (Lord Dominik's Regards -> Mortal Reminder)."""
+        used = state.me.slots_used
+        for pick in advice.items:
+            if pick.name.lower() == "keep build":
+                continue
+            if used < 6:
+                group = self.limit_of.get(pick.name) if self.limit_of else None
+                sold = [s.strip() for s in re.split(r",| and ", pick.sell) if s.strip()]
+                if pick.sell and not (group and any(self.limit_of.get(s) == group for s in sold)):
+                    log.info("Sell dropped, a slot is still free: %s (sell %s)", pick.name, pick.sell)
+                    pick.sell = ""
+                if not pick.sell:
+                    used += 1
+            # A full inventory: the advised sale makes room (or Claude left it out).
+
     def _limit_conflicts(self, advice: Advice, state: GameState) -> list[str]:
         """Advised items the shop would refuse: a second item of a limit group (Black
         Cleaver held -> no Serylda's Grudge), unless the advice sells the held one, or the held
@@ -749,6 +770,8 @@ class Advisor:
                 pick.sell = ""
             if i > 0 or pick.buy_now.strip().lower() in ("", "none", "-", "nothing"):
                 pick.buy_now = ""
+        if not screenshot and not plan:
+            self._drop_needless_sells(advice, state)
         advice.gained_augments = list(dict.fromkeys(
             n.strip() for n in advice.gained_augments if n.strip()))[:3] if chat else []
         if not screenshot or plan:
