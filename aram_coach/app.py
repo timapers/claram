@@ -505,7 +505,9 @@ class App:
                            screenshot=screenshot,
                            rerolled=rerolled, with_chat=bool(chat),
                            question=self.advisor.last_request, answer=self.advisor.last_answer,
-                           tokens=u)
+                           tokens=u,
+                           **({"rejected": self.advisor.last_rejected}
+                              if self.advisor.last_rejected else {}))
         named = allies_named(advice, asked)
         if named:
             log.warning("Advice names an ally in its reasons: %s", named)

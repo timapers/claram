@@ -11,7 +11,7 @@ import pytest
 
 import mock_live_client
 from aram_coach import game_state
-from aram_coach.advisor import SCHEMA, Advice, Advisor, ChatShot
+from aram_coach.advisor import SCHEMAS, Advice, Advisor, ChatShot
 from aram_coach.config import Config
 from aram_coach.hotkeys import _vk
 from aram_coach.items import filter_items
@@ -156,8 +156,49 @@ def test_advisor_dry_run_and_owned_augments():
 
 
 def test_schema_matches_model():
-    assert set(SCHEMA["required"]) == set(Advice.model_fields)
-    Advice.model_validate({"cards_visible": False, "augments": [], "items": []})
+    # Together the schemas cover every answer field, each only what its request fills.
+    fields = set(Advice.model_fields)
+    assert set(SCHEMAS["augments"]["properties"]) | set(SCHEMAS["items"]["properties"]) == fields
+    assert "items" not in SCHEMAS["augments"]["properties"]
+    assert set(SCHEMAS["items"]["properties"]) == {"items", "gained_augments"}
+    for schema in SCHEMAS.values():
+        assert set(schema["required"]) <= set(schema["properties"])
+    # An answer with only its own fields, or with an extra field, is fine (the games of
+    # 18 December: Claude Code rejected those and asked again, 2.5 to 3 s extra).
+    Advice.model_validate({"items": []})
+    Advice.model_validate({"cards_visible": True, "cards_top": 0.1, "cards_bottom": 0.7,
+                           "augments": [{"name": "A", "reason": "", "x": 0.5, "rating": "ok",
+                                         "rating_note": "extra"}]})
+    assert all("additionalProperties" not in str(schema) for schema in SCHEMAS.values())
+
+
+def test_each_request_sends_its_own_schema_and_a_rejected_answer_is_logged(monkeypatch):
+    import json
+    import subprocess
+    from aram_coach import advisor as adv_mod
+    sent = []
+
+    def run(cmd, **kw):
+        sent.append(json.loads(cmd[cmd.index("--json-schema") + 1]))
+        answer = {"items": [{"name": "Thornmail", "reason": "", "sell": "", "buy_now": ""}]}
+        lines = [
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content":
+                "Output does not match required schema: root: must have required property 'items'"}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result",
+                                                      "content": adv_mod.STRUCTURED_OK}]}},
+            {"type": "result", "is_error": False, "usage": {}, "structured_output": answer}]
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(json.dumps(x) for x in lines), "")
+
+    monkeypatch.setattr(adv_mod.subprocess, "run", run)
+    adv = Advisor(Config(dry_run=False, claude_path="claude"), [], "?")
+    a = adv.advise(make_state(), None, [])
+    assert sent[-1] == SCHEMAS["items"] and [p.name for p in a.items] == ["Thornmail"]
+    assert adv.last_rejected == ["Output does not match required schema: root: must have "
+                                 "required property 'items'"]
+    adv.advise(make_state(), b"jpeg", [])
+    assert sent[-1] == SCHEMAS["augments"]
+    adv.advise(make_state(), None, [], plan=True)
+    assert sent[-1] == SCHEMAS["augments"]       # the game plan warms the cache for F7
 
 
 def test_vk():
@@ -605,7 +646,7 @@ def test_reroll_button_click_on_closed_screen_is_not_a_reroll():
 
 def test_greyed_reroll_buttons_from_screenshot():
     adv = Advisor(Config(dry_run=True), [], "?")
-    assert "reroll_used" in SCHEMA["properties"]["augments"]["items"]["required"]
+    assert "reroll_used" in SCHEMAS["augments"]["properties"]["augments"]["items"]["required"]
     assert "greyed out" in adv.system
 
 
@@ -657,7 +698,7 @@ def test_game_plan_on_the_loading_screen():
     # Other requests never carry a skill order. The game plan uses the augment prompt (so it
     # warms the cache for the first F7).
     assert adv.advise(make_state(), None, []).skill_order == ""
-    assert "skill_order" in SCHEMA["required"]
+    assert "skill_order" in SCHEMAS["augments"]["properties"]
     assert adv._system_file(state, "augments").read_text("utf-8") == \
         adv._system_file(make_state(), "augments").read_text("utf-8")
     assert "GAME PLAN request" in text and "ITEM requests" not in text
@@ -689,7 +730,7 @@ def test_transmute_into_two_augments_keeps_both():
         "Squishy Slappy Grab": "Prismatic: Slappy hands."})
     text = adv._user_content(make_state(), None, t.owned)[0]["text"]
     assert "Golden Spatula" in text and "Slappy hands" in text
-    assert SCHEMA["properties"]["gained_augments"]["type"] == "array"
+    assert all(s["properties"]["gained_augments"]["type"] == "array" for s in SCHEMAS.values())
 
 
 def test_probable_pick_is_confirmed_through_the_chat():
@@ -811,7 +852,7 @@ def test_chat_confirmation_request():
 
 
 def test_stat_anvils_are_not_augments():
-    assert "stat_anvils" in SCHEMA["required"]
+    assert "stat_anvils" in SCHEMAS["augments"]["properties"]
     adv = Advisor(Config(dry_run=True), [], "?")
     assert "Stat Anvil" in adv.system
     a = adv.advise(make_state(), None, [])
@@ -967,7 +1008,7 @@ def test_augment_pool_per_tier():
     assert "- Gold: 1 of 2 (50%): Blunt Force" in text
     assert "- Prismatic: none of 1" in text                          # owned: can't come again
     assert "weigh every card against the POOL" in adv.system
-    assert "strong_augments" in SCHEMA["required"]
+    assert "strong_augments" in SCHEMAS["augments"]["properties"]
 
 
 def test_pool_asked_once_per_game():
@@ -1069,7 +1110,7 @@ def test_empower_pick_fills_no_augment_slot():
                  empower=True)
     t.hide()
     assert t.reminder() == "⚠ Empower (POWER/THRASH/DOOM) not picked yet?"
-    assert "empower" in SCHEMA["required"]
+    assert "empower" in SCHEMAS["augments"]["properties"]
     a = Advisor(Config(dry_run=True), [], "?").advise(make_state(), None, [])
     assert not a.empower
 

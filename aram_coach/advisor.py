@@ -51,11 +51,12 @@ class AugmentPick(Pick):
 
 
 class Advice(BaseModel):
-    cards_visible: bool
+    """The answer of every kind of request; each fills only its own fields (see SCHEMAS)."""
+    cards_visible: bool = False
     cards_top: float = 0.2      # top of the cards in the screenshot (0 = top)
     cards_bottom: float = 0.8   # bottom of the cards (without reroll buttons)
-    augments: list[AugmentPick]
-    items: list[ItemPick]
+    augments: list[AugmentPick] = []
+    items: list[ItemPick] = []
     gained_augments: list[str] = []  # augments the chat says the player got / has chosen
     stat_anvils: bool = False  # the cards are Stat Anvil shards, not augments
     empower: bool = False      # an extra screen of ability Empower cards (HEAVY, POWER, ...)
@@ -72,48 +73,61 @@ class AdviceError(Exception):
     pass
 
 
-SCHEMA = {
+# One schema per kind of request, with only the fields that request fills. Claude Code checks
+# the answer against it and lets the model answer again when it doesn't fit: in the games of
+# 18 December that happened to about a third of the F7s (a left-out "items", an extra
+# "rating_note"), each costing a second call of 2.5 to 3 s. So: few required fields, and
+# extra fields are allowed (the answer model ignores them).
+_AUGMENT_CARD = {
     "type": "object",
-    "properties": {
-        "cards_visible": {"type": "boolean"},
-        "cards_top": {"type": "number"},
-        "cards_bottom": {"type": "number"},
-        "augments": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "x": {"type": "number"},
-                               "left": {"type": "number"}, "right": {"type": "number"},
-                               "rating": {"type": "string", "enum": list(RATINGS)},
-                               "random_augment": {"type": "boolean"},
-                               "effect": {"type": "string"},
-                               "reroll_used": {"type": "boolean"}},
-                "required": ["name", "reason", "x", "left", "right", "rating", "random_augment",
-                             "effect", "reroll_used"],
-                "additionalProperties": False,
-            },
-        },
-        "items": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "sell": {"type": "string"}, "buy_now": {"type": "string"}},
-                "required": ["name", "reason", "sell", "buy_now"],
-                "additionalProperties": False,
-            },
-        },
-        "gained_augments": {"type": "array", "items": {"type": "string"}},
-        "stat_anvils": {"type": "boolean"},
-        "empower": {"type": "boolean"},
-        "skill_order": {"type": "string"},
-        "strong_augments": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augments",
-                 "stat_anvils", "empower", "skill_order", "strong_augments"],
-    "additionalProperties": False,
+    "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
+                   "x": {"type": "number"},
+                   "left": {"type": "number"}, "right": {"type": "number"},
+                   "rating": {"type": "string", "enum": list(RATINGS)},
+                   "random_augment": {"type": "boolean"},
+                   "effect": {"type": "string"},
+                   "reroll_used": {"type": "boolean"}},
+    "required": ["name", "reason", "x", "left", "right", "rating", "random_augment",
+                 "effect", "reroll_used"],
 }
+_ITEM = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
+                   "sell": {"type": "string"}, "buy_now": {"type": "string"}},
+    "required": ["name", "reason", "sell", "buy_now"],
+}
+_NAMES = {"type": "array", "items": {"type": "string"}}
+
+SCHEMAS = {
+    # F7 and the game plan share one schema: the schema is part of the cached prompt, and the
+    # game plan warms the cache for the first F7.
+    "augments": {
+        "type": "object",
+        "properties": {
+            "cards_visible": {"type": "boolean"},
+            "cards_top": {"type": "number"},
+            "cards_bottom": {"type": "number"},
+            "augments": {"type": "array", "items": _AUGMENT_CARD},
+            "gained_augments": _NAMES,
+            "stat_anvils": {"type": "boolean"},
+            "empower": {"type": "boolean"},
+            "skill_order": {"type": "string"},
+            "strong_augments": _NAMES,
+        },
+        "required": ["cards_visible", "cards_top", "cards_bottom", "augments"],
+    },
+    # F8 (also with a chat screenshot after a random augment).
+    "items": {
+        "type": "object",
+        "properties": {
+            "items": {"type": "array", "items": _ITEM},
+            "gained_augments": _NAMES,
+        },
+        "required": ["items"],
+    },
+}
+STRUCTURED_OK = "Structured output provided successfully"
+
 
 COMMON_RULES = """\
 You are a coach for League of Legends ARAM: Mayhem, watching along in a small overlay \
@@ -131,8 +145,7 @@ and items have to be sold to buy better ones (selling returns part of the price)
 
 You get the game state (your champion, stats, items and slots, allies, enemies with their \
 items and KDA), the player's augments with their exact text, and a request. Fill only the \
-answer fields the rules below describe for that request; leave every other field empty \
-(false, 0, an empty list or an empty string).
+answer fields the rules below describe for that request; leave out the fields it doesn't use.
 
 Shared rules
 - gained_augments: only when a chat screenshot is included: the exact names of the \
@@ -462,6 +475,9 @@ class Advisor:
                            lambda self, v: setattr(self._call, "answer", v))
     last_usage = property(lambda self: getattr(self._call, "usage", {}),
                           lambda self, v: setattr(self._call, "usage", v))
+    # Why Claude Code rejected an answer and asked again (each costs a second call).
+    last_rejected = property(lambda self: getattr(self._call, "rejected", []),
+                             lambda self, v: setattr(self._call, "rejected", v))
 
     def kits_text(self, state: GameState) -> str:
         """Kits of all 10 champions; stays the same for the whole game (so it can be cached)."""
@@ -625,25 +641,26 @@ class Advisor:
             parts.append(PLAN_RULES.strip())
             parts.append("Request: GAME PLAN (loading screen: stats, gold and levels are not loaded "
                          "yet, ignore those numbers). Give skill_order and fill strong_augments for "
-                         "this game. items and augments empty.")
+                         "this game. No cards: cards_visible false, cards_top and cards_bottom 0, "
+                         "augments empty.")
         elif screenshot:
             parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
-                         "Leave items EMPTY. If no cards are visible, set cards_visible to false."
+                         "If no cards are visible, set cards_visible to false."
                          + ("" if self.strong else " Also fill strong_augments for this game "
                             "(there is no shortlist yet), and use it for the ratings."))
         elif state.me.build_finished:
             parts.append(f"Request: ITEMS - LATE GAME ({len(owned or [])} augments, inventory "
                          "full of finished items). Optimize the finished build for the player's augments, these enemies and these allies: the "
-                         "swaps worth making (augments empty), or \"Keep build\".")
+                         "swaps worth making, or \"Keep build\".")
         elif state.me.slots_used >= 6:
             parts.append("Request: ITEMS - INVENTORY FULL, STILL BUILDING (not late game yet: "
                          f"{', '.join(state.me.small_items)} still to replace). Give the next "
-                         "finished items (augments empty), tuned to the augments the player "
+                         "finished items, tuned to the augments the player "
                          "already has. For each, sell = the component or starter item to sell "
                          "for room (never one that is part of that item's recipe: it gets used "
                          "up when buying), or empty if buying frees a slot itself.")
         else:
-            parts.append("Request: ITEMS. Give only the next items (augments empty), tuned to the "
+            parts.append("Request: ITEMS. Give only the next items, tuned to the "
                          "augments the player already has.")
         content: list[dict] = []
         if screenshot:
@@ -680,6 +697,7 @@ class Advisor:
         content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat,
                                      plan, bought, earlier)
         self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
+        self.last_rejected = []
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None and not plan)
             if plan:
@@ -774,7 +792,7 @@ class Advisor:
         cmd = [
             self._claude_exe(), "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--json-schema", json.dumps(SCHEMA),
+            "--json-schema", json.dumps(SCHEMAS[mode]),
             "--system-prompt-file", str(self._system_file(state, mode)),
             "--tools", "", "--model", self.cfg.claude_model, "--effort", effort or self.cfg.effort,
             "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands",
@@ -798,7 +816,7 @@ class Advisor:
         except OSError as e:
             raise AdviceError("Claude Code could not start") from e
 
-        result = None
+        result, rejected = None, []
         for line in proc.stdout.splitlines():
             try:
                 event = json.loads(line)
@@ -806,6 +824,15 @@ class Advisor:
                 continue
             if event.get("type") == "result":
                 result = event
+            elif event.get("type") == "user":
+                # Claude Code's reply to the answer: a rejected answer costs a second call.
+                for part in (event.get("message") or {}).get("content") or []:
+                    text = part.get("content") if isinstance(part, dict) else None
+                    if isinstance(text, str) and text != STRUCTURED_OK:
+                        rejected.append(text[:300])
+        self.last_rejected = rejected
+        if rejected:
+            log.warning("Claude Code rejected an answer, asked again: %s", rejected)
         if result is None:
             err = (proc.stderr or proc.stdout or "").strip().splitlines()
             hint = err[-1][:120] if err else f"exit code {proc.returncode}"

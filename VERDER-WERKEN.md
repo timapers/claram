@@ -1,6 +1,6 @@
 # Verder werken aan claram
 
-Stand van zaken op 18 december 2026, branch `betere-context`. Geschreven voor Tim en voor een nieuwe
+Stand van zaken op 20 december 2026, branch `betere-context`. Geschreven voor Tim en voor een nieuwe
 Claude Code-sessie op de Windows-pc. Hoe de coach werkt, staat in `README.md`; hier staat alleen wat
 daar niet in staat: waar we zijn, wat beslist is en wat nog moet gebeuren.
 
@@ -28,7 +28,7 @@ Tests draaien (na minstens één keer `start.bat`):
 .venv\Scripts\python -m pytest -q tests
 ```
 
-Er horen 72 tests te slagen.
+Er horen 76 tests te slagen.
 
 ## Doel
 
@@ -62,9 +62,31 @@ Randvoorwaarden: F7 hooguit ongeveer 8 seconden, en zuinig met de limiet van het
 De bug zat er al sinds 12 december in. Of hij ook de oude on-hit-build van Varus verklaart, is niet
 meer na te gaan: die log is weg, en de fout was in nagebootste situaties niet te herhalen.
 
+**Games van 18 december (Varus, Ezreal, Azir, Blitzcrank)**
+- Eén map per game; Gnar zat er niet in, dus de Gnar-fix is nog niet in een echte game getest.
+- Verloren augmentkeuzes (Varus, Azir, Ezreal): opgelost in commit `bc06887`.
+- **Trage F7's opgelost (20 december).** Claude Code controleert het antwoord tegen het JSON-schema.
+  Laat het model een veld weg (vooral `items` bij F7, want "leave items empty") of voegt het een veld
+  toe (`rating_note`), dan keurt Claude Code het af en antwoordt het model opnieuw. Dat kost een
+  tweede aanroep, 2,5 à 3 s, en dubbele output-tokens. Het gebeurde bij 9 van de 30 F7's
+  op 18 december (4 van de 7 bij Blitzcrank). Herkenbaar in oudere logs: `output_tokens` in `tokens` is
+  het dubbele van die in `tokens.iterations`.
+  Nu heeft elke soort aanvraag een eigen schema (`SCHEMAS` in `advisor.py`: F7 en game plan samen,
+  F8 apart). Het schema bevat alleen de velden van die aanvraag, met weinig verplichte velden, en
+  extra velden mogen. Bij het opnieuw afspelen van echte Blitzcrank-aanvragen: 0 afkeuringen in 12
+  aanroepen, F7 in 3,8 à 4,1 s (was 7,8 à 8,6 s) en ongeveer 365 output-tokens (was 1000 à 1300).
+  Keurt Claude Code toch nog iets af, dan staat de reden als `rejected` bij het `advice`-event en
+  als WARNING in `aram_coach.log`.
+- Opgevallen, niet aangepakt: het game plan van Blitzcrank zette vooral AP-augments in de lijst met
+  sterke augments (Archmage, Eureka, Lich Brain), terwijl hij tank bouwde. F7 beoordeelde Eureka daarna
+  als "bad, 0 AP". Die lijst stuurt de reroll-afweging, dus een verkeerde buildrichting op het
+  laadscherm werkt door. Dit is een argument voor stap 2 (routes).
+- Sommige F8's duren nog 8 à 10 s, telkens als Sonnet lang nadenkt (500 à 600 denktokens). Dat is
+  nog niet onderzocht.
+
 ## Nu te doen
 
-1. **Speel een paar games** met deze versie en bewaar de mappen in `logs/games/`.
+1. **Speel een paar games** met deze versie (let op de snelheid van F7) en bewaar de mappen in `logs/games/`.
 2. **Controleer de logs:** één map per game, en geen "none yet" bij de augments nadat er een gekozen is.
    Een andere champion die van naam verandert, splitst de game niet meer, maar mist zijn kit zolang zijn
    naam niet in `FORM_NAMES` staat.
