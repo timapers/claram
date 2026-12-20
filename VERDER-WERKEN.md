@@ -28,7 +28,7 @@ Tests draaien (na minstens één keer `start.bat`):
 .venv\Scripts\python -m pytest -q tests
 ```
 
-Er horen 77 tests te slagen.
+Er horen 78 tests te slagen.
 
 ## Doel
 
@@ -91,6 +91,12 @@ meer na te gaan: die log is weg, en de fout was in nagebootste situaties niet te
   Sonnet ruilde zelf een crit-item omdat de crit op 100% stond. Nu valt een verkoop weg zolang er op
   dat punt van de koopvolgorde nog een slot vrij is (`_drop_needless_sells`), behalve als de shop
   ze nodig heeft (zelfde limietgroep). De regel staat ook in de prompt.
+
+**Augments die niet samen kunnen**
+- Tap Dancer en Big Shot kunnen niet meer samen (Tim, 20 december). In de Kindred-game van die avond
+  gaf de coach Big Shot nog "good" naast Tap Dancer. Zulke paren staan in `EXCLUSIVE` in
+  `advisor.py`: de prompt noemt ze, de pool telt de andere niet mee, en een kaart die botst met een
+  augment die je al hebt, wordt altijd rood. Komt er zo'n paar bij, voeg het daar toe.
 
 ## Nu te doen
 

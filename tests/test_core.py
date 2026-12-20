@@ -1037,6 +1037,28 @@ def test_augment_pool_per_tier():
     assert "strong_augments" in SCHEMAS["augments"]["properties"]
 
 
+def test_tap_dancer_and_big_shot_cant_be_combined():
+    """Tim, 20 December: no Tap Dancer with Big Shot any more."""
+    from aram_coach.advisor import AugmentPick
+    pool = {"Tap Dancer": "Prismatic: Attacks grant movement speed.",
+            "Big Shot": "Prismatic: Attack speed into crit damage.",
+            "Omni Soul": "Prismatic: Gain 3 random Dragon Souls."}
+    adv = Advisor(Config(dry_run=True), [], "?", augments=pool)
+    assert "never count on both): Big Shot + Tap Dancer" in adv.system
+    adv.set_strong(["Big Shot", "Omni Soul"])
+    assert "- Prismatic: 1 of 1 (100%): Omni Soul" in adv.pool_text(["Tap Dancer"])
+    text = adv._user_content(make_state(), b"jpeg", ["Tap Dancer"])[-1]["text"]
+    assert "Big Shot (has Tap Dancer)" in text
+    assert "(has " not in adv._user_content(make_state(), b"jpeg", ["Omni Soul"])[-1]["text"]
+    advice = Advice(cards_visible=True, augments=[
+        AugmentPick(name="Big Shot", reason="AD and crit damage", x=0.25, rating="good"),
+        AugmentPick(name="Omni Soul", reason="", x=0.5, rating="ok")])
+    from aram_coach.advisor import _block_exclusive
+    _block_exclusive(advice, ["Tap Dancer"])
+    assert [(p.name, p.rating, p.reason) for p in advice.augments] == [
+        ("Omni Soul", "ok", ""), ("Big Shot", "bad", "not with your Tap Dancer")]
+
+
 def test_pool_asked_once_per_game():
     adv = Advisor(Config(dry_run=True), [], "?", augments=POOL)
     state = make_state()

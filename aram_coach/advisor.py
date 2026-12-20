@@ -38,6 +38,21 @@ class ItemPick(Pick):
 
 RATINGS = ("good", "ok", "bad")   # green = take, yellow = probably reroll, red = reroll
 
+# Augments that can't be combined (Tim, 20 December: no Tap Dancer with Big Shot any more).
+# With one of them, the other is worthless: rated "bad" and left out of the pool.
+EXCLUSIVE: list[set[str]] = [{"Tap Dancer", "Big Shot"}]
+
+
+def excluded_by(owned: list[str] | None) -> dict[str, str]:
+    """Augment -> the owned augment it can't be combined with."""
+    mine = {_norm(o): o for o in owned or []}
+    out = {}
+    for group in EXCLUSIVE:
+        holder = next((mine[_norm(n)] for n in group if _norm(n) in mine), None)
+        if holder:
+            out.update({n: holder for n in group if _norm(n) != _norm(holder)})
+    return out
+
 
 class AugmentPick(Pick):
     x: float               # centre of the card in the screenshot, 0 = left, 1 = right
@@ -223,10 +238,14 @@ player's current stats and level. Work out roughly what it adds now (e.g. "+30% 
 250 AP = +75 AP) and how it grows with the build, and compare with the other cards. A big \
 number on a stat the champion barely scales with is worth little. Headliner augments \
 (e.g. HEAVY/POWER/THRASH/DOOM) use that ability's exact numbers from the kit.
+- Can't be combined (taking one rules out the other, so never count on both): {exclusive}.
 - Augments that are strong together (a set, or effects that amplify each other) may weigh \
 heavily. When rating a quest augment, consider how well its items suit the champion. A \
 crit-granting augment's crit is worth nothing above the 100% cap.
 """
+
+AUGMENT_RULES = AUGMENT_RULES.replace("{exclusive}", "; ".join(
+    " + ".join(sorted(group)) for group in EXCLUSIVE))
 
 ITEM_RULES = """\
 ITEM requests (no screenshot)
@@ -435,6 +454,7 @@ class Advisor:
             return ("Augment pool: no shortlist for this game yet. Judge what a reroll or a later "
                     "screen can bring from the augment list yourself (same tier).")
         mine = {self.book.find(o) or o for o in owned or []}
+        mine |= {self.book.find(n) or n for n in excluded_by(owned)}  # can't be combined
         tiers: dict[str, list[str]] = {}
         for name in self.book.augments:
             if name not in mine:
@@ -649,6 +669,10 @@ class Advisor:
                 parts.append(upgrades)
         if screenshot and not plan:
             parts.append(self.pool_text(owned))
+            blocked = excluded_by(owned)
+            if blocked:
+                parts.append("Can't be combined with what the player has (rate such a card "
+                             "\"bad\"): " + ", ".join(f"{n} (has {h})" for n, h in blocked.items()))
             if earlier:
                 parts.append("Rated before on this same screen (a card still there was not rerolled; "
                              "keep its rating, the new cards next to it don't change it): "
@@ -737,6 +761,8 @@ class Advisor:
                 pick.rating = "ok"
         if earlier and screenshot and not plan:
             _keep_ratings(advice, earlier)
+        if screenshot and not plan:
+            _block_exclusive(advice, owned)
         # Mark cards that were already rerolled (position = order from the left).
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
@@ -900,6 +926,16 @@ def allies_named(advice: Advice, state: GameState) -> list[str]:
             if any(re.search(rf"\b{re.escape(w)}\b", pick.reason, re.I) for w in words):
                 found.append(f"{pick.name}: {pick.reason}")
     return found
+
+
+def _block_exclusive(advice: Advice, owned: list[str] | None) -> None:
+    """A card that can't be combined with an owned augment is red, whatever Claude said."""
+    blocked = {_norm(n): h for n, h in excluded_by(owned).items()}
+    for pick in advice.augments:
+        holder = blocked.get(_norm(pick.name))
+        if holder:
+            pick.rating, pick.reason = "bad", f"not with your {holder}"
+    advice.augments.sort(key=lambda p: RATINGS.index(p.rating))
 
 
 def _keep_ratings(advice: Advice, earlier: dict[str, tuple[str, str]]) -> None:
