@@ -253,6 +253,12 @@ player's current stats and level. Work out roughly what it adds now (e.g. "+30% 
 250 AP = +75 AP) and how it grows with the build, and compare with the other cards. A big \
 number on a stat the champion barely scales with is worth little. Headliner augments \
 (e.g. HEAVY/POWER/THRASH/DOOM) use that ability's exact numbers from the kit.
+- Count what an augment takes away, not only what it adds. An augment that changes attack \
+range (Draw Your Sword: a ranged champion becomes melee at 200 range) costs the range, the \
+kiting and the safety of fighting from behind the frontline. Against an enemy team with \
+several engage or hard-CC champions (e.g. Jarvan IV, Galio, Sion, Leona, Nunu & Willump) \
+it is "ok" at best, whatever stats it gives. Only "good" when the champion already fights \
+up close, or the enemies have little CC and engage. The same goes for strong_augments.
 - Can't be combined (taking one rules out the other, so never count on both): {exclusive}.
 - Augments that are strong together (a set, or effects that amplify each other) may weigh \
 heavily. When rating a quest augment, consider how well its items suit the champion. A \
