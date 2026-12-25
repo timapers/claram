@@ -737,11 +737,13 @@ class App:
                                name=self.tracker.round.cards[button].name)
             log.info("Click at %d,%d: reroll button of card %d", x, y, button + 1)
             return self._resolve_reroll, (button, before)
-        return self._resolve_click, (self._card_clicked(x, y), before,
+        return self._resolve_click, (self._card_clicked(x, y, before), before,
                                      self.tracker.near_reroll_buttons(x, y))
 
-    def _card_clicked(self, x: int, y: int) -> int | None:
+    def _card_clicked(self, x: int, y: int, before=None) -> int | None:
         idx = self.tracker.card_at(x, y)
+        if idx is not None:
+            self.tracker.note_card_click(idx, before)
         self.gamelog.event("click", x=x, y=y, card=idx,
                            name=self.tracker.round.cards[idx].name if idx is not None else None)
         log.info("Click at %d,%d: %s", x, y,

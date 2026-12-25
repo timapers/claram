@@ -893,6 +893,79 @@ def test_hide_click_right_after_a_probable_pick_keeps_that_pick(monkeypatch):
     assert "announced hidden" not in events
 
 
+def test_screen_closed_soon_after_a_card_click_is_that_pick():
+    """Jhin game: Critical Rhythm clicked, the first look saw only [0.27, 0.13, 0.19] (the pick
+    going through slowly), a click on the HUD a second later found the screen closed and took
+    it for hidden: the level 7 augment became 'unknown' (escAPADe at level 15 the same)."""
+    from aram_coach.augment_tracker import CARD_THEN_CLOSED_S, PROBABLE
+    closed = thumb(screen([4, 5, 6], (200, 30, 30)))
+    t, shot = make_tracker()
+    t.note_card_click(1, shot.thumb())
+    assert t.classify(shot.thumb(), closed, None) == (PROBABLE, 1)
+    assert t.record_probable() == "B (probably)" and t.round is None and t.reminder() is None
+    # The next click finds the cards already gone: still that card.
+    t, shot = make_tracker()
+    t.note_card_click(2, shot.thumb())
+    assert t.classify(closed, closed, 0) == (PROBABLE, 2)
+    # Too long after the card click, or a reroll in between (the screen stayed open): hidden.
+    t, shot = make_tracker()
+    t.note_card_click(1, shot.thumb(), now=t.round.opened_at - CARD_THEN_CLOSED_S - 1)
+    assert t.classify(shot.thumb(), closed, None) == (HIDDEN, None)
+    t, shot = make_tracker()
+    t.note_card_click(1, shot.thumb())
+    t.note_reroll(0, thumb(screen([7, 2, 3])))
+    assert t.classify(shot.thumb(), closed, None) == (HIDDEN, None)
+    # A click where a card was while the screen was gone picks nothing.
+    t, shot = make_tracker()
+    t.note_card_click(1, closed)
+    assert t.round.card_click is None
+
+
+def test_slow_pick_then_hud_click_keeps_that_pick(monkeypatch):
+    """The Jhin case through the click checks: the card click's first look is inconclusive,
+    the HUD click's check sees the screen closed."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.gamelog = type("G", (), {"event": lambda self, event, **kw: events.append(event)})()
+    a.post = lambda *args, **kw: None
+    a._grab_chat = lambda *args, **kw: None
+    a._announce_pick = lambda name: events.append(("announced", name))
+    a._announce_hidden = lambda: events.append("announced hidden")
+    a._after_pick = lambda: None
+    slow =Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.15)    # little change yet
+    closed = screen([4, 5, 6], (200, 30, 30))
+    grabs = []
+
+    def grab(monitor=1):
+        grabs.append(1)
+        if len(grabs) == 1:
+            return Shot(slow, 100, 50)
+        if len(grabs) == 2:                       # the HUD click is checked in between
+            a._resolve_click(None, shot.thumb(), False)
+        return Shot(closed, 100, 50)
+    monkeypatch.setattr(app_mod.capture, "grab_center", grab)
+    monkeypatch.setattr(app_mod.time, "sleep", lambda s: None)
+    idx = a._card_clicked(100 + int(W * 0.5), 50 + H // 2, shot.thumb())
+    assert idx == 1
+    a._resolve_click(idx, shot.thumb())
+    assert t.owned == ["B (probably)"] and ("announced", "B (probably)") in events
+    assert "announced hidden" not in events
+
+
+def test_other_card_screen_is_not_the_hidden_one_reopened():
+    """Jhin game: the hidden level 7 screen 'reopened' when the level 11 screen came
+    ([0.09, 0.12, 0.13]), and later when Stat Anvil shards came ([0.13, 0.15, 0.16]): the
+    Omnivamp Shard click was noted as the augment Don't Change the Channel."""
+    t, shot = make_tracker()
+    t.hide()
+    other = thumb(Image.blend(screen([1, 2, 3]), screen([4, 5, 6]), 0.33))  # same frames, other cards
+    changes = t.column_changes(t.round.reference, other)
+    assert all(0.06 < c <= 0.25 for c in changes), changes                # like the real ones
+    assert not t.looks_open_again(other)
+    assert t.looks_open_again(thumb(screen([1, 2, 3])))                  # the same picture
+
+
 def test_new_screen_after_a_probable_pick_notes_that_card():
     t, _ = make_tracker()
     t.mark_maybe(1)
