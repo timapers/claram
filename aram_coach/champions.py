@@ -52,6 +52,19 @@ def format_kit(champ: dict, wiki_texts: dict[str, str | None] | None = None,
     return "\n".join(lines)
 
 
+def format_brief(champ: dict, aram_mods: str = "") -> str:
+    """'Zed (Assassin), resource: Energy | P Contempt for the Weak: ... | Q Razor Shuriken: ...'
+    Never cut short: the stun, silence or heal is often at the end of the description."""
+    head = f"{champ['name']} ({', '.join(champ.get('tags', []))}), resource: {champ.get('partype', '?')}"
+    if aram_mods:
+        head += f". ARAM balance: {aram_mods}"
+    passive = champ.get("passive") or {}
+    parts = [head, f"P {passive.get('name', '?')}: {clean_tooltip(passive.get('description', ''))}"]
+    for slot, spell in zip(SLOTS, champ.get("spells", [])):
+        parts.append(f"{slot} {spell.get('name', '?')}: {clean_tooltip(spell.get('description', ''))}")
+    return "\n  ".join(parts)
+
+
 class Champions:
     """Looks up kits by name as the Live Client API gives them ("Kai'Sa", "Nunu & Willump")."""
 
@@ -59,7 +72,6 @@ class Champions:
         self.version = version
         self._index: dict[str, str] | None = None
         self._kits: dict[str, str] = {}
-        self._tags: dict[str, list[str]] = {}
         self._lock = threading.Lock()
         self._aram_mods: dict[str, dict[str, float]] | None = None
         self.use_wiki = True
@@ -80,33 +92,55 @@ class Champions:
             for champ_id, champ in data.get("data", {}).items():
                 self._index[_norm(champ.get("name", ""))] = champ_id
                 self._index[_norm(champ_id)] = champ_id
-                self._tags[champ_id] = champ.get("tags", [])
         return self._index
 
     def champ_id(self, name: str) -> str | None:
         return self._load_index().get(_norm(name))
 
-    def tags(self, name: str) -> list[str]:
-        cid = self.champ_id(name)
-        return self._tags.get(cid, []) if cid else []
+    def _champ(self, cid: str) -> dict | None:
+        """The champion's Data Dragon data (cached on disk per patch)."""
+        cache = CACHE_DIR / f"champ-{self.version}-{cid}.json"
+        try:
+            if cache.exists():
+                return json.loads(cache.read_text("utf-8"))
+            champ = _get_json(f"{DDRAGON}/cdn/{self.version}/data/en_US/champion/{cid}.json")["data"][cid]
+            CACHE_DIR.mkdir(exist_ok=True)
+            cache.write_text(json.dumps(champ), encoding="utf-8")
+            return champ
+        except Exception:
+            return None
 
     def kit(self, name: str) -> str | None:
+        """Full kit with exact scalings and cooldowns (LoL wiki): for your own champion."""
         with self._lock:
             cid = self.champ_id(name)
             if cid is None:
                 return None
             if cid not in self._kits:
-                cache = CACHE_DIR / f"champ-{self.version}-{cid}.json"
-                try:
-                    if cache.exists():
-                        champ = json.loads(cache.read_text("utf-8"))
-                    else:
-                        champ = _get_json(f"{DDRAGON}/cdn/{self.version}/data/en_US/champion/{cid}.json")["data"][cid]
-                        cache.write_text(json.dumps(champ), encoding="utf-8")
-                except Exception:
+                champ = self._champ(cid)
+                if champ is None:
                     return None
                 self._kits[cid] = self._build_kit(champ)
             return self._kits[cid]
+
+    def brief(self, name: str) -> str | None:
+        """Short kit for allies and enemies: class, resource, ARAM balance and what each
+        ability does (Data Dragon's short descriptions, in full, no numbers). Enough to see damage
+        types, CC, healing, shields and dashes."""
+        with self._lock:
+            cid = self.champ_id(name)
+            if cid is None:
+                return None
+            key = f"brief:{cid}"
+            if key not in self._kits:
+                champ = self._champ(cid)
+                if champ is None:
+                    return None
+                if self._aram_mods is None and self.use_wiki:
+                    self._aram_mods = wiki.aram_modifiers(self.version)
+                mods = wiki.format_modifiers((self._aram_mods or {}).get(champ["name"], {}))
+                self._kits[key] = format_brief(champ, mods)
+            return self._kits[key]
 
     def _build_kit(self, champ: dict) -> str:
         if not self.use_wiki:
@@ -124,6 +158,10 @@ class Champions:
         return format_kit(champ, texts, mods)
 
     def prefetch(self, names: list[str]) -> None:
-        """Fetch all kits in parallel (at the start of a game)."""
+        """At the start of a game: the full kit of your champion (the first name) and the
+        short kits of the other nine, in parallel."""
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(self.kit, names))
+            futures = [pool.submit(self.kit, names[0])] if names else []
+            futures += [pool.submit(self.brief, n) for n in names[1:]]
+            for f in futures:
+                f.result()

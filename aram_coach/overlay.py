@@ -227,7 +227,7 @@ class Overlay:
             lines.append(parts)
         if advice.items:
             late = advice.late_game or advice.items[0].name.lower() == "keep build"
-            head = "BUILD SWAPS" if late else ("OPENING ITEMS" if advice.plan else "NEXT ITEMS")
+            head = "BUILD SWAPS" if late else "NEXT ITEMS"
             lines.append([(head, "head")])
             for i, pick in enumerate(advice.items, start=1):  # number = build order
                 lines.append(self._item_line(i, pick))

@@ -13,10 +13,12 @@ CONFIG_PATH = Path(os.environ.get("ARAM_COACH_CONFIG", ROOT / "config.json"))
 @dataclass
 class Config:
     # Claude (through Claude Code, signed in with your Claude subscription)
-    claude_model: str = "sonnet"         # sonnet (lighter on your limits) or opus
+    claude_model: str = "sonnet"         # sonnet (lighter on your limits) or opus, or a fixed version such as claude-opus-5-5
     effort: str = "low"                  # low = fastest (default); medium/high = more thorough but slower
     claude_path: str = ""                # empty = find it automatically
-    game_plan: bool = True               # on the loading screen: skill order + opening items
+    effort_dead: str = "medium"          # used when there is time: the first augment choice, and
+                                         # while you stay dead for a while. Same as effort = off
+    game_plan: bool = True               # on the loading screen: skill order + strong augments
                                          # (one automatic request, also warms up the cache)
 
     # Game

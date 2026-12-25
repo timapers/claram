@@ -1,5 +1,6 @@
-import time
 import sys
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,7 +11,7 @@ import pytest
 
 import mock_live_client
 from aram_coach import game_state
-from aram_coach.advisor import SCHEMA, Advice, Advisor, ChatShot
+from aram_coach.advisor import SCHEMAS, Advice, Advisor, ChatShot
 from aram_coach.config import Config
 from aram_coach.hotkeys import _vk
 from aram_coach.items import filter_items
@@ -99,6 +100,67 @@ def test_advice_never_asks_for_a_second_item_of_a_limit_group():
     assert "it can still become Lord Dominik's Regards, Serylda's Grudge" in adv.limits_text(state)
 
 
+def test_no_selling_while_a_slot_is_free():
+    """Caitlyn, 20 December: 5/6 slots and "Bloodthirster, sell Rapid Firecannon"."""
+    from aram_coach.advisor import ItemPick
+    adv = Advisor(Config(dry_run=True), LIMIT_ITEMS, "?", item_limits=LIMITS)
+    state = make_state()
+    state.me.items = ["Berserker's Greaves", "Infinity Edge", "Phantom Dancer",
+                      "Rapid Firecannon", "Black Cleaver"]
+    state.me.slots_used = 5
+    advice = Advice(items=[
+        ItemPick(name="Bloodthirster", reason="", sell="Rapid Firecannon"),
+        ItemPick(name="Maw of Malmortius", reason="", sell="Phantom Dancer"),
+        ItemPick(name="Mercury's Treads", reason="", sell="Berserker's Greaves")])
+    adv._drop_needless_sells(advice, state)
+    assert [p.sell for p in advice.items] == ["", "Phantom Dancer", "Berserker's Greaves"]
+    # A sale the shop needs (same limit group) stays, even with a free slot.
+    advice = Advice(items=[ItemPick(name="Serylda's Grudge", reason="", sell="Black Cleaver")])
+    adv._drop_needless_sells(advice, state)
+    assert advice.items[0].sell == "Black Cleaver"
+    # A full inventory keeps its sales; so does the late game.
+    state.me.slots_used = 6
+    advice = Advice(items=[ItemPick(name="Bloodthirster", reason="", sell="Rapid Firecannon")])
+    adv._drop_needless_sells(advice, state)
+    assert advice.items[0].sell == "Rapid Firecannon"
+    assert "A free slot is never a reason to sell" in adv.system
+
+
+def test_one_anti_heal_is_enough():
+    """Garen, 20 December: Thornmail ("wounds") advised twice next to Chempunk Chainsword."""
+    from aram_coach.advisor import ItemPick
+    items = ["Chempunk Chainsword (3000): 45 Attack Damage. Hackshorn: applies 40% Wounds | "
+             "from Executioner's Calling + Giant's Belt",
+             "Thornmail (2450): 75 Armor. Thorns: apply 40% Wounds | from Bramble Vest + Chain Vest",
+             "Death's Dance (3300): 60 Attack Damage, 50 Armor | from Pickaxe + Chain Vest",
+             "Frozen Heart (2500): 65 Armor | from Glacial Buckler + Chain Vest",
+             "[component] Bramble Vest (800) | from Cloth Armor + Cloth Armor",
+             "[component] Executioner's Calling (800) | from Long Sword"]
+    adv = Advisor(Config(dry_run=True), items, "?")
+    assert set(adv.heal_of) == {"Chempunk Chainsword", "Thornmail", "Bramble Vest",
+                                "Executioner's Calling"}
+    assert "Wounds (anti-heal) don't stack" in adv.system
+    assert "Anti-heal items (Wounds don't stack" in adv.system
+    state = make_state()
+    state.me.items = ["Plated Steelcaps", "Sterak's Gage", "Chempunk Chainsword", "Black Cleaver"]
+    state.me.slots_used = 4
+    assert "Chempunk Chainsword (Anti-heal (Wounds don't stack): no Thornmail)" in adv.limits_text(state)
+    # Selling the held one only two items later doesn't count: Thornmail first holds both.
+    advice = Advice(items=[ItemPick(name="Death's Dance", reason=""),
+                           ItemPick(name="Thornmail", reason="wounds"),
+                           ItemPick(name="Frozen Heart", reason="", sell="Chempunk Chainsword")])
+    assert adv._limit_conflicts(advice, state, adv.heal_of) == ["Thornmail (holds Chempunk Chainsword)"]
+    # A swap is fine, and its sale stays even with a free slot.
+    advice = Advice(items=[ItemPick(name="Thornmail", reason="", sell="Chempunk Chainsword")])
+    assert adv._limit_conflicts(advice, state, adv.heal_of) == []
+    adv._drop_needless_sells(advice, state)
+    assert advice.items[0].sell == "Chempunk Chainsword"
+    # A held component of the advised item is fine.
+    state.me.items = ["Bramble Vest"]
+    advice = Advice(items=[ItemPick(name="Thornmail", reason="")])
+    assert adv._limit_conflicts(advice, state, adv.heal_of) == []
+
+
 def test_finished_items_carry_stats_and_passives():
     from aram_coach.items import describe
     hexoptics = {"plaintext": "", "description":
@@ -155,8 +217,49 @@ def test_advisor_dry_run_and_owned_augments():
 
 
 def test_schema_matches_model():
-    assert set(SCHEMA["required"]) == set(Advice.model_fields)
-    Advice.model_validate({"cards_visible": False, "augments": [], "items": []})
+    # Together the schemas cover every answer field, each only what its request fills.
+    fields = set(Advice.model_fields)
+    assert set(SCHEMAS["augments"]["properties"]) | set(SCHEMAS["items"]["properties"]) == fields
+    assert "items" not in SCHEMAS["augments"]["properties"]
+    assert set(SCHEMAS["items"]["properties"]) == {"items", "gained_augments"}
+    for schema in SCHEMAS.values():
+        assert set(schema["required"]) <= set(schema["properties"])
+    # An answer with only its own fields, or with an extra field, is fine (the games of
+    # 18 December: Claude Code rejected those and asked again, 2.5 to 3 s extra).
+    Advice.model_validate({"items": []})
+    Advice.model_validate({"cards_visible": True, "cards_top": 0.1, "cards_bottom": 0.7,
+                           "augments": [{"name": "A", "reason": "", "x": 0.5, "rating": "ok",
+                                         "rating_note": "extra"}]})
+    assert all("additionalProperties" not in str(schema) for schema in SCHEMAS.values())
+
+
+def test_each_request_sends_its_own_schema_and_a_rejected_answer_is_logged(monkeypatch):
+    import json
+    import subprocess
+    from aram_coach import advisor as adv_mod
+    sent = []
+
+    def run(cmd, **kw):
+        sent.append(json.loads(cmd[cmd.index("--json-schema") + 1]))
+        answer = {"items": [{"name": "Thornmail", "reason": "", "sell": "", "buy_now": ""}]}
+        lines = [
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content":
+                "Output does not match required schema: root: must have required property 'items'"}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result",
+                                                      "content": adv_mod.STRUCTURED_OK}]}},
+            {"type": "result", "is_error": False, "usage": {}, "structured_output": answer}]
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(json.dumps(x) for x in lines), "")
+
+    monkeypatch.setattr(adv_mod.subprocess, "run", run)
+    adv = Advisor(Config(dry_run=False, claude_path="claude"), [], "?")
+    a = adv.advise(make_state(), None, [])
+    assert sent[-1] == SCHEMAS["items"] and [p.name for p in a.items] == ["Thornmail"]
+    assert adv.last_rejected == ["Output does not match required schema: root: must have "
+                                 "required property 'items'"]
+    adv.advise(make_state(), b"jpeg", [])
+    assert sent[-1] == SCHEMAS["augments"]
+    adv.advise(make_state(), None, [], plan=True)
+    assert sent[-1] == SCHEMAS["augments"]       # the game plan warms the cache for F7
 
 
 def test_vk():
@@ -395,9 +498,56 @@ def test_same_game_after_restart_restores_augments(tmp_path):
     t2 = AugmentTracker()
     t2.restore(saved)
     assert t2.owned == ["A"] and t2.owned_for_advice() == ["A (quest)"]
-    assert load_saved_augments(path, key, 5000.0) is None               # later game, same champs
+    assert load_saved_augments(path, key, 5000.0) is None               # later game, same players
     other = data | {"allPlayers": data["allPlayers"][:-1]}
     assert load_saved_augments(path, game_key(other), 1030.0) is None   # other players
+
+
+def test_a_champion_that_transforms_is_not_a_new_game():
+    """The API calls Gnar "Mega Gnar" while he is transformed. That once looked like a new game
+    every time, and the coach forgot the player's augments and its own advice."""
+    import json
+    from aram_coach import app as app_mod
+    small = mock_live_client.snapshot()
+    foe = next(i for i, p in enumerate(small["allPlayers"])
+               if p["team"] != small["allPlayers"][0]["team"])
+    small["allPlayers"][foe]["championName"] = "Gnar"
+    mega = json.loads(json.dumps(small))
+    mega["allPlayers"][foe]["championName"] = "Mega Gnar"
+    later = json.loads(json.dumps(small))
+
+    a = object.__new__(app_mod.App)
+    t0 = float(small["gameData"]["gameTime"])
+    frames = []
+    for i, frame in enumerate((small, mega, small, mega)):
+        frame = json.loads(json.dumps(frame))
+        frame["gameData"]["gameTime"] = t0 + 100 + i
+        frames.append(frame)
+    later["gameData"]["gameTime"] = 0.0                  # next game, same ten players
+    started = []
+
+    def start(data, state, key):
+        started.append(state.game_time)
+        a.in_game, a.game_key = True, key
+
+    a.live = type("L", (), {"all_game_data": lambda self: frames.pop(0)})()
+    a.item_kinds, a.game_key, a.in_game = {}, None, False
+    a.last_game_time, a.last_seen, a.was_dead = 0.0, 0.0, False
+    a.cfg, a.tracker, a.track_lock = Config(dry_run=True), AugmentTracker(), threading.RLock()
+    a.gamelog = type("G", (), {"update": lambda self, *args: None,
+                               "event": lambda self, *args, **kw: None})()
+    a._start_game = start
+    a._log_changes = a._show_reminder = a._save_augments = lambda *args: None
+    a.post = lambda *args: None
+    a.overlay = type("O", (), {"root": type("R", (), {"after": None})()})()
+
+    frames.append(later)
+    for _ in range(4):
+        a._tick()
+        assert "Gnar" in [p.champion for p in a.state.enemies + a.state.allies]   # finds his kit
+    assert started == [t0 + 100]
+    a._tick()
+    assert started == [t0 + 100, 0.0]
 
 
 def test_late_game_only_with_finished_items():
@@ -557,7 +707,7 @@ def test_reroll_button_click_on_closed_screen_is_not_a_reroll():
 
 def test_greyed_reroll_buttons_from_screenshot():
     adv = Advisor(Config(dry_run=True), [], "?")
-    assert "reroll_used" in SCHEMA["properties"]["augments"]["items"]["required"]
+    assert "reroll_used" in SCHEMAS["augments"]["properties"]["augments"]["items"]["required"]
     assert "greyed out" in adv.system
 
 
@@ -604,12 +754,15 @@ def test_game_plan_on_the_loading_screen():
     text = adv._user_content(state, None, [], plan=True)[-1]["text"]
     assert "Request: GAME PLAN" in text and "loading screen" in text
     a = adv.advise(state, None, [], plan=True)
-    assert a.plan and a.skill_order.startswith("max ") and a.items and not a.augments
-    # Other requests never carry a skill order, and the schema stays the same for every
-    # request (so the cached instructions are shared).
+    assert a.skill_order.startswith("max ") and a.strong_augments
+    assert not a.items and not a.augments and adv.last_items is None
+    # Other requests never carry a skill order. The game plan uses the augment prompt (so it
+    # warms the cache for the first F7).
     assert adv.advise(make_state(), None, []).skill_order == ""
-    assert "skill_order" in SCHEMA["required"]
-    assert adv._system_file(state).read_text("utf-8") == adv._system_file(make_state()).read_text("utf-8")
+    assert "skill_order" in SCHEMAS["augments"]["properties"]
+    assert adv._system_file(state, "augments").read_text("utf-8") == \
+        adv._system_file(make_state(), "augments").read_text("utf-8")
+    assert "GAME PLAN request" in text and "ITEM requests" not in text
 
 
 def test_pick_of_a_card_rerolled_after_the_rating_is_unknown():
@@ -638,7 +791,7 @@ def test_transmute_into_two_augments_keeps_both():
         "Squishy Slappy Grab": "Prismatic: Slappy hands."})
     text = adv._user_content(make_state(), None, t.owned)[0]["text"]
     assert "Golden Spatula" in text and "Slappy hands" in text
-    assert SCHEMA["properties"]["gained_augments"]["type"] == "array"
+    assert all(s["properties"]["gained_augments"]["type"] == "array" for s in SCHEMAS.values())
 
 
 def test_probable_pick_is_confirmed_through_the_chat():
@@ -684,6 +837,135 @@ def test_screen_gone_after_a_probable_pick_is_that_pick():
     assert t.classify(shot.thumb(), thumb(screen([4, 5, 6], (200, 30, 30))), None) == (HIDDEN, None)
 
 
+def test_probable_pick_at_an_earlier_look_is_kept(monkeypatch):
+    """Varus game: Typhoon clicked, the second look gave a probable pick ([0.14, 0.56, 0.28]),
+    the third less (the screen animating). Only the last look counted, so the pick was lost:
+    the later clicks found the cards gone and the level 15 augment stayed 'not picked yet'."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.gamelog = type("G", (), {"event": lambda self, event, **kw: events.append(event)})()
+    a.post = lambda *args, **kw: None
+    a._grab_chat = lambda *args, **kw: None
+    a._announce_pick = lambda name: events.append(("announced", name))
+    a._after_pick = lambda: None
+    dimmed = Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.45)   # ~0.30: probable
+    looks = iter([dimmed, screen([1, 2, 3]), screen([1, 2, 3])])
+    monkeypatch.setattr(app_mod.capture, "grab_center", lambda monitor=1: Shot(next(looks), 100, 50))
+    monkeypatch.setattr(app_mod.time, "sleep", lambda s: None)
+    a._resolve_click(2, shot.thumb())
+    assert t.round is not None and t.round.maybe == 2 and "pick_probable" in events
+    # The next click finds the cards gone: that card was picked.
+    gone = Image.new("RGB", (W, H), (90, 90, 90))
+    monkeypatch.setattr(app_mod.capture, "grab_center", lambda monitor=1: Shot(gone, 100, 50))
+    a._resolve_click(2, thumb(gone))
+    assert t.owned == ["C (probably)"] and ("announced", "C (probably)") in events
+
+
+def test_hide_click_right_after_a_probable_pick_keeps_that_pick(monkeypatch):
+    """Azir game: ADAPt clicked ([0.29, 0.31, 0.21]: probable), then at once the hide button.
+    That click's check saw the screen closed before the first check had marked ADAPt, took it
+    for hidden, and the level 11 augment became 'unknown'."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.gamelog = type("G", (), {"event": lambda self, event, **kw: events.append(event)})()
+    a.post = lambda *args, **kw: None
+    a._grab_chat = lambda *args, **kw: None
+    a._announce_pick = lambda name: events.append(("announced", name))
+    a._announce_hidden = lambda: events.append("announced hidden")
+    a._after_pick = lambda: None
+    dimmed = Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.45)   # ~0.30: probable
+    closed = screen([4, 5, 6], (200, 30, 30))
+    grabs = []
+
+    def grab(monitor=1):
+        grabs.append(1)
+        if len(grabs) == 1:                       # the card click, first look: probable
+            return Shot(dimmed, 100, 50)
+        if len(grabs) == 2:                       # the hide click is checked in between
+            a._resolve_click(None, shot.thumb(), False)
+        return Shot(closed, 100, 50)
+    monkeypatch.setattr(app_mod.capture, "grab_center", grab)
+    monkeypatch.setattr(app_mod.time, "sleep", lambda s: None)
+    a._resolve_click(0, shot.thumb())
+    assert t.owned == ["A (probably)"] and ("announced", "A (probably)") in events
+    assert "announced hidden" not in events
+
+
+def test_screen_closed_soon_after_a_card_click_is_that_pick():
+    """Jhin game: Critical Rhythm clicked, the first look saw only [0.27, 0.13, 0.19] (the pick
+    going through slowly), a click on the HUD a second later found the screen closed and took
+    it for hidden: the level 7 augment became 'unknown' (escAPADe at level 15 the same)."""
+    from aram_coach.augment_tracker import CARD_THEN_CLOSED_S, PROBABLE
+    closed = thumb(screen([4, 5, 6], (200, 30, 30)))
+    t, shot = make_tracker()
+    t.note_card_click(1, shot.thumb())
+    assert t.classify(shot.thumb(), closed, None) == (PROBABLE, 1)
+    assert t.record_probable() == "B (probably)" and t.round is None and t.reminder() is None
+    # The next click finds the cards already gone: still that card.
+    t, shot = make_tracker()
+    t.note_card_click(2, shot.thumb())
+    assert t.classify(closed, closed, 0) == (PROBABLE, 2)
+    # Too long after the card click, or a reroll in between (the screen stayed open): hidden.
+    t, shot = make_tracker()
+    t.note_card_click(1, shot.thumb(), now=t.round.opened_at - CARD_THEN_CLOSED_S - 1)
+    assert t.classify(shot.thumb(), closed, None) == (HIDDEN, None)
+    t, shot = make_tracker()
+    t.note_card_click(1, shot.thumb())
+    t.note_reroll(0, thumb(screen([7, 2, 3])))
+    assert t.classify(shot.thumb(), closed, None) == (HIDDEN, None)
+    # A click where a card was while the screen was gone picks nothing.
+    t, shot = make_tracker()
+    t.note_card_click(1, closed)
+    assert t.round.card_click is None
+
+
+def test_slow_pick_then_hud_click_keeps_that_pick(monkeypatch):
+    """The Jhin case through the click checks: the card click's first look is inconclusive,
+    the HUD click's check sees the screen closed."""
+    from aram_coach import app as app_mod
+    t, shot = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.gamelog = type("G", (), {"event": lambda self, event, **kw: events.append(event)})()
+    a.post = lambda *args, **kw: None
+    a._grab_chat = lambda *args, **kw: None
+    a._announce_pick = lambda name: events.append(("announced", name))
+    a._announce_hidden = lambda: events.append("announced hidden")
+    a._after_pick = lambda: None
+    slow =Image.blend(screen([1, 2, 3]), _noise(99, (W, H)), 0.15)    # little change yet
+    closed = screen([4, 5, 6], (200, 30, 30))
+    grabs = []
+
+    def grab(monitor=1):
+        grabs.append(1)
+        if len(grabs) == 1:
+            return Shot(slow, 100, 50)
+        if len(grabs) == 2:                       # the HUD click is checked in between
+            a._resolve_click(None, shot.thumb(), False)
+        return Shot(closed, 100, 50)
+    monkeypatch.setattr(app_mod.capture, "grab_center", grab)
+    monkeypatch.setattr(app_mod.time, "sleep", lambda s: None)
+    idx = a._card_clicked(100 + int(W * 0.5), 50 + H // 2, shot.thumb())
+    assert idx == 1
+    a._resolve_click(idx, shot.thumb())
+    assert t.owned == ["B (probably)"] and ("announced", "B (probably)") in events
+    assert "announced hidden" not in events
+
+
+def test_other_card_screen_is_not_the_hidden_one_reopened():
+    """Jhin game: the hidden level 7 screen 'reopened' when the level 11 screen came
+    ([0.09, 0.12, 0.13]), and later when Stat Anvil shards came ([0.13, 0.15, 0.16]): the
+    Omnivamp Shard click was noted as the augment Don't Change the Channel."""
+    t, shot = make_tracker()
+    t.hide()
+    other = thumb(Image.blend(screen([1, 2, 3]), screen([4, 5, 6]), 0.33))  # same frames, other cards
+    changes = t.column_changes(t.round.reference, other)
+    assert all(0.06 < c <= 0.25 for c in changes), changes                # like the real ones
+    assert not t.looks_open_again(other)
+    assert t.looks_open_again(thumb(screen([1, 2, 3])))                  # the same picture
+
+
 def test_new_screen_after_a_probable_pick_notes_that_card():
     t, _ = make_tracker()
     t.mark_maybe(1)
@@ -704,7 +986,7 @@ def test_chat_confirmation_request():
 
 
 def test_stat_anvils_are_not_augments():
-    assert "stat_anvils" in SCHEMA["required"]
+    assert "stat_anvils" in SCHEMAS["augments"]["properties"]
     adv = Advisor(Config(dry_run=True), [], "?")
     assert "Stat Anvil" in adv.system
     a = adv.advise(make_state(), None, [])
@@ -799,10 +1081,11 @@ def _bare_app(tracker):
     a = object.__new__(app_mod.App)
     a.cfg, a.ui, a.state = Config(dry_run=True), _queue.Queue(), make_state()
     a.tracker, a.track_lock = tracker, _threading.RLock()
+    a.checks_done = _threading.Condition(a.track_lock)
     a.checks, a.armed, a.queued = 0, False, None
     a.running_auto, a.side_busy = False, False
     a.call_lock = _threading.Lock()
-    a.last_item_advice, a.last_item_key = None, None
+    a.last_item_advice, a.last_item_key, a.held_plan = None, None, None
     a.overlay = type("O", (), {"show_advice": None, "set_status": None})()
     events = []
     a.gamelog = type("G", (), {"event": lambda self, name, **kw: events.append(name)})()
@@ -859,7 +1142,29 @@ def test_augment_pool_per_tier():
     assert "- Gold: 1 of 2 (50%): Blunt Force" in text
     assert "- Prismatic: none of 1" in text                          # owned: can't come again
     assert "weigh every card against the POOL" in adv.system
-    assert "strong_augments" in SCHEMA["required"]
+    assert "strong_augments" in SCHEMAS["augments"]["properties"]
+
+
+def test_tap_dancer_and_big_shot_cant_be_combined():
+    """Tim, 20 December: no Tap Dancer with Big Shot any more."""
+    from aram_coach.advisor import AugmentPick
+    pool = {"Tap Dancer": "Prismatic: Attacks grant movement speed.",
+            "Big Shot": "Prismatic: Attack speed into crit damage.",
+            "Omni Soul": "Prismatic: Gain 3 random Dragon Souls."}
+    adv = Advisor(Config(dry_run=True), [], "?", augments=pool)
+    assert "never count on both): Big Shot + Tap Dancer" in adv.system
+    adv.set_strong(["Big Shot", "Omni Soul"])
+    assert "- Prismatic: 1 of 1 (100%): Omni Soul" in adv.pool_text(["Tap Dancer"])
+    text = adv._user_content(make_state(), b"jpeg", ["Tap Dancer"])[-1]["text"]
+    assert "Big Shot (has Tap Dancer)" in text
+    assert "(has " not in adv._user_content(make_state(), b"jpeg", ["Omni Soul"])[-1]["text"]
+    advice = Advice(cards_visible=True, augments=[
+        AugmentPick(name="Big Shot", reason="AD and crit damage", x=0.25, rating="good"),
+        AugmentPick(name="Omni Soul", reason="", x=0.5, rating="ok")])
+    from aram_coach.advisor import _block_exclusive
+    _block_exclusive(advice, ["Tap Dancer"])
+    assert [(p.name, p.rating, p.reason) for p in advice.augments] == [
+        ("Omni Soul", "ok", ""), ("Big Shot", "bad", "not with your Tap Dancer")]
 
 
 def test_pool_asked_once_per_game():
@@ -875,7 +1180,7 @@ def test_pool_asked_once_per_game():
     adv.reset()
     assert adv.strong == []
     plan = adv._user_content(make_state(level=1, game_time=0.0), None, [], plan=True)[-1]["text"]
-    assert "Also fill strong_augments" in plan
+    assert "fill strong_augments" in plan
     adv.advise(make_state(level=1, game_time=0.0), None, [], plan=True)  # or the game plan does
     assert adv.strong
 
@@ -961,7 +1266,7 @@ def test_empower_pick_fills_no_augment_slot():
                  empower=True)
     t.hide()
     assert t.reminder() == "⚠ Empower (POWER/THRASH/DOOM) not picked yet?"
-    assert "empower" in SCHEMA["required"]
+    assert "empower" in SCHEMAS["augments"]["properties"]
     a = Advisor(Config(dry_run=True), [], "?").advise(make_state(), None, [])
     assert not a.empower
 
@@ -987,8 +1292,18 @@ def test_f7_does_not_wait_for_the_game_plan():
     # ratings on the overlay, it waits under F8.
     a._advise_now(make_state(), app_mod.PLAN, auto=True, locked=True)
     shown = [item for item in list(a.ui.queue) if item[1] and isinstance(item[1][0], Advice)]
-    assert not shown and a.last_item_advice is not None and not a.call_lock.locked()
+    assert not shown and a.held_plan.skill_order and not a.call_lock.locked()
     assert not a.running_auto and a.side_busy
+    # F8: the skill order right away, and the items below it when they come.
+    a.side_busy = False
+    plan = a.held_plan
+    a.request(app_mod.ITEMS)
+    assert submitted[-1][2] == app_mod.ITEMS
+    a._advise_now(make_state(), app_mod.ITEMS)
+    shown = [item[1][0] for item in list(a.ui.queue) if item[1] and isinstance(item[1][0], Advice)]
+    assert shown[0] is plan and shown[-1].skill_order == plan.skill_order and shown[-1].items
+    assert a.held_plan is None
+    del submitted[1:]
     # Not automatic (F8 pressed): F7 waits as before.
     a.side_busy = False
     a.call_lock.acquire()
@@ -1020,6 +1335,32 @@ def test_reminder_names_the_level_only_near_an_augment_level():
     assert t.reminder() == "⚠ Level 15 augment not picked yet?"
 
 
+def test_f8_right_after_a_pick_waits_for_the_click_check():
+    """Ezreal game: F8 half a second after clicking Recursion asked with 'none yet', because
+    the click was still being checked."""
+    from aram_coach import app as app_mod
+    t, _ = make_tracker()
+    a, events, _ = _bare_app(t)
+    a.advisor = Advisor(Config(dry_run=True), [], "?")
+    a.pending_chat, a.bought = None, {}
+    asked = []
+    real = a.advisor.advise
+    a.advisor.advise = lambda state, jpeg, owned, *args, **kw: (asked.append(list(owned)),
+                                                                 real(state, jpeg, owned, *args, **kw))[1]
+    a.checks = 1                                  # the click on the card is still being checked
+
+    def pick():
+        time.sleep(0.2)
+        with a.checks_done:
+            t.record_pick(1)
+            a.checks -= 1
+            a.checks_done.notify_all()
+    threading.Thread(target=pick, daemon=True).start()
+    a.call_lock.acquire()
+    a._advise_now(make_state(), app_mod.ITEMS)
+    assert asked == [["B"]]
+
+
 def test_rating_that_arrives_after_the_pick_is_not_followed(monkeypatch):
     """Senna game: F7 twice, then Big Shot picked. The second rating arrived after the pick,
     followed the closed screen again and noted a click on the map as Symphony of War."""
@@ -1042,3 +1383,105 @@ def test_rating_that_arrives_after_the_pick_is_not_followed(monkeypatch):
     a._advise_now(make_state(level=11), app_mod.AUGMENTS)
     assert "rated_after_pick" in events and t.round is None and not a.armed
     assert t.owned == ["Big Shot"]
+
+
+# -- leaner context: each request gets only what it needs --------------------------
+LEAN_ITEMS = ["Infinity Edge (3450): 65 Attack Damage, 25% Critical Strike Chance. Perfection: more crit damage"
+              " | from B. F. Sword + Pickaxe",
+              "Moonstone Renewer (2200): 25 Ability Power, 125% Base Mana Regen, 8% Heal and Shield Power."
+              " Starlit Grace: heals allies",
+              "Randuin's Omen (2700): 350 Health, 75 Armor. Humility: less crit damage taken",
+              "Plated Steelcaps (1200): 25 Armor. Plating: less damage from attacks | from Boots + Cloth Armor",
+              "Mejai's Soulstealer (1500): Glory: stacks on takedowns",
+              "[component] B. F. Sword (1300)"]
+
+
+class _Champs:
+    def kit(self, name):
+        return "Ezreal: Q Mystic Shot (+ 130% AD) (+ 15% AP) on-hit | W (+ 100% bonus AD) (+ 80% AP)"
+
+    def brief(self, name):
+        return f"{name} (short)"
+
+
+def test_items_prompt_has_no_augment_list_and_augment_prompt_no_items():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", augments={"Firebrand": "Gold: Burn on-hit."})
+    aug, items = adv.system_text("augments"), adv.system_text("items")
+    assert "- Firebrand [G]" in aug and "Infinity Edge" not in aug and "ITEM requests" not in aug
+    assert "Firebrand" not in items and "Infinity Edge" in items and "AUGMENT requests" not in items
+    assert "greyed out" in aug and "Never sell boots whose defense this game needs" in items
+
+
+def test_game_plan_runs_on_the_augment_prompt_without_items():
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", augments={"Firebrand": "Gold: Burn on-hit."})
+    text = adv._user_content(make_state(level=1, game_time=0.0), None, [], plan=True)[-1]["text"]
+    assert "skill_order" in text and "Request: GAME PLAN" in text
+    assert "Infinity Edge" not in text and "ITEM requests" not in text
+    assert "skill_order" not in adv.system_text("augments")
+
+
+def test_every_item_keeps_its_stats():
+    """Tank augments on Ekko or Varus: tank items must be judged like any other item."""
+    adv = Advisor(Config(dry_run=True), LEAN_ITEMS, "?", champions=_Champs())
+    items = adv.system_text("items")
+    assert "Infinity Edge (3450): 65 Attack Damage" in items and "Humility" in items
+    assert "rarely right" not in items
+
+
+def test_spare_item_fills_in_for_one_that_does_not_exist(monkeypatch):
+    """Opportunity isn't sold on ARAM: left out, and there are still 3 items to show."""
+    adv = Advisor(Config(), LEAN_ITEMS, "?")
+    names = ["Infinity Edge", "Opportunity", "Randuin's Omen", "Mejai's Soulstealer"]
+    asked = []
+
+    def answer(state, content, mode, effort=None):
+        asked.append(effort)
+        return Advice(cards_visible=False, augments=[],
+                      items=[{"name": n, "reason": ""} for n in names])
+    monkeypatch.setattr(adv, "_call_claude_code", answer)
+    a = adv.advise(make_state(), None, [], effort="medium")
+    assert [p.name for p in a.items] == ["Infinity Edge", "Randuin's Omen", "Mejai's Soulstealer"]
+    names[1] = "Plated Steelcaps"                # all four exist: the spare isn't shown
+    assert [p.name for p in adv.advise(make_state(), None, []).items] == names[:3]
+    assert asked == ["medium", None]
+
+
+def test_claude_thinks_longer_when_you_have_the_time():
+    from aram_coach import app as app_mod
+    t, _ = make_tracker()
+    t.round = None
+    a, _, _ = _bare_app(t)
+    a.cfg = Config()
+    alive, dead = make_state(level=9), make_state(level=9, dead=True)
+    dead.me.respawn_timer = 25.0
+    assert a._effort(alive, app_mod.ITEMS) == a._effort(alive, app_mod.AUGMENTS) == "low"
+    assert a._effort(dead, app_mod.ITEMS) == a._effort(dead, app_mod.AUGMENTS) == "medium"
+    dead.me.respawn_timer = 12.0                 # back in the game soon
+    assert a._effort(dead, app_mod.ITEMS) == "low"
+    first = make_state(level=3)                  # the first augment choice; items stay fast
+    t.owned = []
+    assert a._effort(first, app_mod.AUGMENTS) == "medium"
+    assert a._effort(first, app_mod.ITEMS) == a._effort(first, app_mod.PLAN) == "low"
+    t.owned = ["Goliath"]
+    assert a._effort(first, app_mod.AUGMENTS) == "low"
+    dead.me.respawn_timer = 25.0
+    a.cfg = Config(effort="high")                # never less than your own setting
+    assert a._effort(dead, app_mod.ITEMS) == "high"
+
+
+def test_only_your_own_champion_gets_the_full_kit():
+    adv = Advisor(Config(dry_run=True), [], "?", champions=_Champs())
+    kits = adv.kits_text(make_state())
+    assert "YOUR CHAMPION\nEzreal: Q Mystic Shot (+ 130% AD)" in kits
+    assert "Zed (short)" in kits and "Zed:" not in kits
+
+
+def test_short_kit_format():
+    from aram_coach.champions import format_brief
+    champ = {"name": "Zed", "tags": ["Assassin"], "partype": "Energy",
+             "passive": {"name": "Contempt for the Weak", "description": "Attacks deal <b>bonus</b> magic damage."},
+             "spells": [{"name": "Razor Shuriken", "description": "x " * 200 + "and silences."}]}
+    text = format_brief(champ, "dmg dealt 105%")
+    assert text.startswith("Zed (Assassin), resource: Energy. ARAM balance: dmg dealt 105%")
+    assert "P Contempt for the Weak: Attacks deal bonus magic damage." in text
+    assert text.endswith("and silences.")   # never cut short: CC often comes last

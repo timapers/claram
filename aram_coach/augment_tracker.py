@@ -16,9 +16,13 @@ Per choice screen:
    - click inside a card, and every column changed a lot but just not enough to be sure
      (a pick animation measured 0.32 in a real game) -> that card was PROBABLY picked: the
      chat ("<you> has chosen X") is sent with the next request to confirm it.
+   - the screen found closed (by any click's check) within a few seconds of a click inside a
+     card, without a reroll or another card click in between -> that card was PROBABLY
+     picked: a pick can take seconds to close the screen (e.g. while dead).
    Every click is checked on its own: quick clicks right after each other are not skipped.
 3. While the screen is hidden we check on your next clicks whether it is open again
-   (the same cards as before). Then the advice is shown again.
+   (the very same picture: another card screen in the same frames is not it). Then the
+   advice is shown again.
 """
 from __future__ import annotations
 
@@ -44,7 +48,16 @@ REROLL_BUTTON_MIN = 0.04  # after a click on that card's reroll button: clear ev
 REROLL_MIN = 0.12        # fallback, click elsewhere: stricter (no hover glow taken for a reroll)
 OTHERS_MAX = 0.10        # the other columns stayed (almost) the same...
 OTHERS_RATIO = 3.0       # ...or changed at least 3x less than the rerolled card
-REOPEN_MAX = 0.25        # every column looks like the original again -> screen open again
+REOPEN_MAX = 0.25        # cards (most of them) on screen at a click
+# The hidden screen open again: the same picture, so (almost) unchanged. In real games the
+# screen that really came back measured [0.0, 0.0, 0.0]; another card screen (the next level's,
+# Stat Anvil shards, rerolled cards in the same frames) 0.09-0.24, and was taken for it.
+REOPEN_SAME_MAX = 0.06   # the median column; the one under the mouse may light up (REOPEN_MAX)
+# A click inside a card, then the screen closed within this time without a reroll or another
+# card click in between: that card was picked. From real games: every 'hidden' within 1-6 s of
+# a card click was a pick going through slowly ([0.27, 0.13, 0.19] at the first look), none
+# came from the hide button, and those augments were lost (Jhin: Critical Rhythm, escAPADe).
+CARD_THEN_CLOSED_S = 8.0
 # Click inside a card: the clicked card and most others changed at least this much, but less
 # than CLOSED_MIN -> probably picked (measured [0.32, 0.32, 0.24] on a real, missed pick).
 MAYBE_MIN = 0.25
@@ -86,6 +99,8 @@ class Round:
     opened_at: float = field(default_factory=time.monotonic)
     maybe: int | None = None  # card probably picked (to confirm through the chat)
     empower: bool = False     # extra screen of ability Empower cards: no augment slot
+    card_click: int | None = None  # last card clicked while the cards were on screen
+    card_click_at: float = 0.0
 
     def half_width(self) -> float:
         xs = sorted(c.x for c in self.cards)
@@ -237,6 +252,30 @@ class AugmentTracker:
         if self.round is not None:
             self.round.maybe = index
 
+    def note_card_click(self, index: int, before: Image.Image | None,
+                        now: float | None = None) -> None:
+        """A click inside a card. Remembered if the cards were on screen at that moment: should
+        the screen turn out closed shortly after, that click was the pick."""
+        r = self.round
+        if r is None or r.hidden:
+            return
+        if before is not None and not self.showing_cards(before):
+            return  # the screen was already gone: this click picks nothing
+        r.card_click, r.card_click_at = index, (now or time.monotonic())
+
+    def _pick_candidate(self, now: float | None = None) -> int | None:
+        """The card that was (probably) picked if the screen is found closed now: the probable
+        pick, else a card clicked just before."""
+        r = self.round
+        if r is None:
+            return None
+        if r.maybe is not None:
+            return r.maybe
+        if r.card_click is not None and (now or time.monotonic()) - r.card_click_at <= CARD_THEN_CLOSED_S:
+            r.maybe = r.card_click  # record_probable() notes this card
+            return r.card_click
+        return None
+
     def confirm_from_chat(self, names: list[str]) -> int | None:
         """The chat lists what the player has chosen: if that is a card of the screen with a
         probable pick, record that card as picked. Returns its index, or None."""
@@ -347,6 +386,7 @@ class AugmentTracker:
             return
         r.rerolled.add(card)
         r.changed.add(card)
+        r.card_click = None  # the screen stayed open: an earlier card click picked nothing
         ref = r.reference.copy()
         if now.size != ref.size:
             now = now.resize(ref.size)
@@ -388,7 +428,7 @@ class AugmentTracker:
         r = self.round
         if r is None:
             return None, None
-        if r.maybe is not None and before is not None and not self.showing_cards(before):
+        if before is not None and not self.showing_cards(before) and self._pick_candidate() is not None:
             # From a real game: the pick went through ([0.41, 0.34, 0.25] while dead), the
             # chat did not say so, and the screen counted as deferred for 8 minutes while the
             # augment was working. Gone without a click that hid it: the probable card it is.
@@ -428,8 +468,9 @@ class AugmentTracker:
         card that changed while the others clearly did not, and never a card that was
         already rerolled."""
         if min(changes) >= CLOSED_MIN:
-            if self.round is not None and self.round.maybe is not None:
-                return PROBABLE, self.round.maybe  # closing after the probable pick
+            card = self._pick_candidate()
+            if card is not None:
+                return PROBABLE, card  # closing after the probable pick or a card click
             return HIDDEN, None
         j = max(range(len(changes)), key=lambda i: changes[i])
         others = max((c for i, c in enumerate(changes) if i != j), default=0.0)
@@ -447,7 +488,7 @@ class AugmentTracker:
             return False
         changes = self.column_changes(r.reference, now)
         self.last_changes = [round(c, 2) for c in changes]
-        return max(changes) <= REOPEN_MAX
+        return max(changes) <= REOPEN_MAX and sorted(changes)[len(changes) // 2] <= REOPEN_SAME_MAX
 
     def owned_text(self) -> str:
         return ", ".join(self.owned) if self.owned else "none yet"

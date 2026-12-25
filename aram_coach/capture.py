@@ -8,7 +8,7 @@ from PIL import Image, ImageChops
 
 # The middle of the screen: cards + reroll buttons, without the rest of the HUD.
 CROP = (0.12, 0.10, 0.88, 0.90)  # left, top, right, bottom (fraction)
-MAX_WIDTH = 1400
+MAX_WIDTH = 1000  # card names and texts stay readable; about half the image tokens of 1400
 THUMB_WIDTH = 192
 
 

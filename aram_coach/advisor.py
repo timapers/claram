@@ -38,6 +38,36 @@ class ItemPick(Pick):
 
 RATINGS = ("good", "ok", "bad")   # green = take, yellow = probably reroll, red = reroll
 
+# Augments that can't be combined (Tim, 20 December: no Tap Dancer with Big Shot any more).
+# With one of them, the other is worthless: rated "bad" and left out of the pool.
+EXCLUSIVE: list[set[str]] = [{"Tap Dancer", "Big Shot"}]
+
+
+# Wounds don't stack: one anti-heal item is enough (Garen, 20 December: Thornmail advised next
+# to Chempunk Chainsword). The finished ones are found through "Wounds" in their text; the
+# components have no text in the list.
+ANTI_HEAL = "Anti-heal (Wounds don't stack)"
+ANTI_HEAL_COMPONENTS = ("Executioner's Calling", "Bramble Vest", "Oblivion Orb")
+
+
+def anti_heal_items(items: list[str]) -> list[str]:
+    """The item lines' names that apply Wounds."""
+    names = [line.split(" (", 1)[0] for line in items
+             if not line.startswith(COMPONENT) and "Wounds" in line.split(" | from ", 1)[0]]
+    parts = {line[len(COMPONENT):].split(" (", 1)[0] for line in items if line.startswith(COMPONENT)}
+    return names + [c for c in ANTI_HEAL_COMPONENTS if c in parts]
+
+
+def excluded_by(owned: list[str] | None) -> dict[str, str]:
+    """Augment -> the owned augment it can't be combined with."""
+    mine = {_norm(o): o for o in owned or []}
+    out = {}
+    for group in EXCLUSIVE:
+        holder = next((mine[_norm(n)] for n in group if _norm(n) in mine), None)
+        if holder:
+            out.update({n: holder for n in group if _norm(n) != _norm(holder)})
+    return out
+
 
 class AugmentPick(Pick):
     x: float               # centre of the card in the screenshot, 0 = left, 1 = right
@@ -51,76 +81,85 @@ class AugmentPick(Pick):
 
 
 class Advice(BaseModel):
-    cards_visible: bool
+    """The answer of every kind of request; each fills only its own fields (see SCHEMAS)."""
+    cards_visible: bool = False
     cards_top: float = 0.2      # top of the cards in the screenshot (0 = top)
     cards_bottom: float = 0.8   # bottom of the cards (without reroll buttons)
-    augments: list[AugmentPick]
-    items: list[ItemPick]
+    augments: list[AugmentPick] = []
+    items: list[ItemPick] = []
     gained_augments: list[str] = []  # augments the chat says the player got / has chosen
     stat_anvils: bool = False  # the cards are Stat Anvil shards, not augments
     empower: bool = False      # an extra screen of ability Empower cards (HEAVY, POWER, ...)
-    skill_order: str = ""     # game plan only: which abilities to max, first points
+    skill_order: str = ""     # from the game plan: which abilities to max, first points
     strong_augments: list[str] = []  # once per game: the augments in the pool strong for you
     _late_game: bool = PrivateAttr(default=False)  # build swaps for a finished build
-    _plan: bool = PrivateAttr(default=False)       # the game plan from the loading screen
 
     @property
     def late_game(self) -> bool:
         return self._late_game
-
-    @property
-    def plan(self) -> bool:
-        return self._plan
 
 
 class AdviceError(Exception):
     pass
 
 
-SCHEMA = {
+# One schema per kind of request, with only the fields that request fills. Claude Code checks
+# the answer against it and lets the model answer again when it doesn't fit: in the games of
+# 18 December that happened to about a third of the F7s (a left-out "items", an extra
+# "rating_note"), each costing a second call of 2.5 to 3 s. So: few required fields, and
+# extra fields are allowed (the answer model ignores them).
+_AUGMENT_CARD = {
     "type": "object",
-    "properties": {
-        "cards_visible": {"type": "boolean"},
-        "cards_top": {"type": "number"},
-        "cards_bottom": {"type": "number"},
-        "augments": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "x": {"type": "number"},
-                               "left": {"type": "number"}, "right": {"type": "number"},
-                               "rating": {"type": "string", "enum": list(RATINGS)},
-                               "random_augment": {"type": "boolean"},
-                               "effect": {"type": "string"},
-                               "reroll_used": {"type": "boolean"}},
-                "required": ["name", "reason", "x", "left", "right", "rating", "random_augment",
-                             "effect", "reroll_used"],
-                "additionalProperties": False,
-            },
-        },
-        "items": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
-                               "sell": {"type": "string"}, "buy_now": {"type": "string"}},
-                "required": ["name", "reason", "sell", "buy_now"],
-                "additionalProperties": False,
-            },
-        },
-        "gained_augments": {"type": "array", "items": {"type": "string"}},
-        "stat_anvils": {"type": "boolean"},
-        "empower": {"type": "boolean"},
-        "skill_order": {"type": "string"},
-        "strong_augments": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["cards_visible", "cards_top", "cards_bottom", "augments", "items", "gained_augments",
-                 "stat_anvils", "empower", "skill_order", "strong_augments"],
-    "additionalProperties": False,
+    "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
+                   "x": {"type": "number"},
+                   "left": {"type": "number"}, "right": {"type": "number"},
+                   "rating": {"type": "string", "enum": list(RATINGS)},
+                   "random_augment": {"type": "boolean"},
+                   "effect": {"type": "string"},
+                   "reroll_used": {"type": "boolean"}},
+    "required": ["name", "reason", "x", "left", "right", "rating", "random_augment",
+                 "effect", "reroll_used"],
 }
+_ITEM = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "reason": {"type": "string"},
+                   "sell": {"type": "string"}, "buy_now": {"type": "string"}},
+    "required": ["name", "reason", "sell", "buy_now"],
+}
+_NAMES = {"type": "array", "items": {"type": "string"}}
 
-SYSTEM_PROMPT = """\
+SCHEMAS = {
+    # F7 and the game plan share one schema: the schema is part of the cached prompt, and the
+    # game plan warms the cache for the first F7.
+    "augments": {
+        "type": "object",
+        "properties": {
+            "cards_visible": {"type": "boolean"},
+            "cards_top": {"type": "number"},
+            "cards_bottom": {"type": "number"},
+            "augments": {"type": "array", "items": _AUGMENT_CARD},
+            "gained_augments": _NAMES,
+            "stat_anvils": {"type": "boolean"},
+            "empower": {"type": "boolean"},
+            "skill_order": {"type": "string"},
+            "strong_augments": _NAMES,
+        },
+        "required": ["cards_visible", "cards_top", "cards_bottom", "augments"],
+    },
+    # F8 (also with a chat screenshot after a random augment).
+    "items": {
+        "type": "object",
+        "properties": {
+            "items": {"type": "array", "items": _ITEM},
+            "gained_augments": _NAMES,
+        },
+        "required": ["items"],
+    },
+}
+STRUCTURED_OK = "Structured output provided successfully"
+
+
+COMMON_RULES = """\
 You are a coach for League of Legends ARAM: Mayhem, watching along in a small overlay \
 with an experienced player. The player wants to play, not read: be extremely brief.
 
@@ -135,12 +174,26 @@ Each card can be rerolled once into another augment of the same tier.
 and items have to be sold to buy better ones (selling returns part of the price).
 
 You get the game state (your champion, stats, items and slots, allies, enemies with their \
-items and KDA). The player asks either to rate the augment cards (with a screenshot of the \
-middle of the screen) or for the next items (no screenshot). On the loading screen the \
-coach asks once for a GAME PLAN: the skill order and the opening items, so the player \
-knows the plan before the game starts.
+items and KDA), the player's augments with their exact text, and a request. Fill only the \
+answer fields the rules below describe for that request; leave out the fields it doesn't use.
 
-What you return
+Shared rules
+- gained_augments: only when a chat screenshot is included: the exact names of the \
+augments the chat says the PLAYER (their own champion, not an ally) just got: "has \
+chosen X" lines and "<random augment> transformed into X" lines (a transmute can give \
+two). Each augment once. Otherwise an empty list.
+- In reasons, only champions under ENEMIES are opponents ("vs X", "shreds X", "X's burst"): \
+never name an ally as a target or threat.
+- You give a rating; the player decides. Never mention win rates or percentages.
+- Weigh in this order: synergy with the kit (its scalings: AP, AD or HP, on-hit, ability \
+spam...) and with the player's augments and items; then the enemy composition; then the \
+team composition.
+- Crit chance caps at 100%. The stats in the game state never show more than 1.00, so when \
+a "Crit:" line is given, use that real total (items + augments). Crit above 100% is wasted.
+"""
+
+AUGMENT_RULES = """\
+AUGMENT requests (a screenshot of the middle of the screen)
 - cards_visible: true only if the screenshot clearly shows augment cards to choose from.
 - augments: if cards are visible, ALL offered cards, best first, with the name exactly as \
 on the card. x = horizontal position of the centre of that card in the screenshot \
@@ -149,154 +202,128 @@ as precisely as you can (the player's clicks are matched to these). Otherwise an
 - cards_top / cards_bottom: vertical position of the top and bottom of the cards \
 themselves (without reroll or other buttons), as a fraction of the screenshot height \
 (0 = top, 1 = bottom). Without cards: 0 and 0.
-- rating (per card): each card can be rerolled once; the player then loses it and gets a \
-random other augment of the same tier. So don't just pick the best card on screen: weigh \
-every card against the POOL, what a reroll and the later screens can bring (the request \
-lists the augments in the pool that are strong for this player, per tier, with their share \
-of the tier). A reroll is a gamble: that share of the time a strong augment, otherwise \
-usually something average or weak for this champion. Rate each card on its own:
+- rating (per card): a rerolled card becomes a random other augment of the same tier. So \
+weigh every card against the POOL, what a reroll and the later screens can bring (the \
+request lists the augments of the pool that are strong for this player, per tier, with \
+their share of the tier). A reroll is a gamble: that share of the time a strong augment, \
+otherwise usually something average or weak for this champion. Rate each card on its own:
   - "good": as good as the strong augments of its tier for this player (or better): keep;
   - "ok": usable, but below the strong ones of its tier: probably reroll, more so when that \
 tier holds many strong augments for this player; keep it when few are strong or its \
 reroll is used;
   - "bad": poor fit, worse than an average reroll: definitely reroll.
-  The same card gets the same rating whatever lies next to it: a strong card stays "good" \
-when a stronger one shows up after a reroll. Several cards may share a rating (e.g. three \
-times "good"). With the Headliner Command Line (Hacked Rerolls) a rerolled card goes up a \
-tier: be stricter then.
-- Think ahead too: the remaining screens (levels 7, 11 and 15) draw from the same pool. A \
-card that works with several strong augments of the pool, or with the build the player is \
-heading for, is worth more; one that blocks or duplicates what likely later picks give is \
-worth less. Don't count on one specific later augment.
-- strong_augments: only when the request asks for it, otherwise an empty list. Every \
-augment from the augment list at the end that would be a strong ("good") pick for THIS \
-champion in THIS game (kit, likely build, enemies, allies), all tiers, exact names: \
-roughly the best tenth to fifth of each tier.
-- effect (per card): an EMPTY string when the card is in the augment list at the end (its \
-exact text is known). Only for a card that is not in that list: what it does, taken from \
-the card text, at most 20 words. Always copy conditions and rewards exactly: which items \
-to buy or own, what you get for it (e.g. "Quest: own Rabadon's Deathcap and Zhonya's \
+  The same card gets the same rating whatever lies next to it. Several cards may share a \
+rating. With the Headliner Command Line (Hacked Rerolls) a rerolled card goes up a tier: \
+be stricter then.
+- Think ahead: the remaining screens draw from the same pool. A card that works with \
+several strong augments of the pool, or with the build the player is heading for, is worth \
+more; one that duplicates what likely later picks give is worth less. Don't count on one \
+specific later augment.
+- strong_augments: only when the request asks for it. Every augment from the augment list \
+at the end that would be a strong ("good") pick for THIS champion in THIS game (kit, likely \
+build, enemies, allies), all tiers, exact names: roughly the best tenth to fifth of each tier.
+- effect (per card): an EMPTY string when the card is in the augment list at the end. Only \
+for a card that is not in that list: what it does, from the card text, at most 20 words. \
+Copy conditions and rewards exactly (e.g. "Quest: own Rabadon's Deathcap and Zhonya's \
 Hourglass, get Wooglet's Witchcap").
 - reroll_used (per card): true if the reroll button just below that card is greyed out \
-(gray, dimmed: this card was already rerolled and cannot be rerolled again); false if the \
-button is gold/active. A card whose reroll is used can only be taken or left: rate it \
-against the other cards, not against "a random reroll".
+(gray, dimmed: already rerolled); false if the button is gold/active. A card whose reroll \
+is used can only be taken or left: rate it against the other cards, not a random reroll.
 - random_augment (per card): true if the card grants a random other augment (e.g. a \
-"roll" into a random Prismatic, or a transmute). The game then reports in the chat which \
-augment the player got. Otherwise false.
-- gained_augments: only when a chat screenshot is included: the exact names of the \
-augments the chat says the PLAYER (their own champion, not an ally) just got: "has \
-chosen X" lines and "<random augment> transformed into X" lines (a transmute can give \
-two). Each augment once. Otherwise an empty list.
-- stat_anvils: true if the cards on the screenshot are Stat Anvil shards (the small label \
-"Stat Anvil" under the name, a single stat like "+20% Omnivamp") instead of augments. \
-Rate them the same way (they are not augments and don't count as an augment pick). \
-Otherwise false.
+"roll" into a random Prismatic, or a transmute). Otherwise false.
+- stat_anvils: true if the cards are Stat Anvil shards (the small label "Stat Anvil" under \
+the name, a single stat like "+20% Omnivamp") instead of augments. Rate them the same way.
 - empower: true if the cards are ability Empower cards: a name in capitals (HEAVY = Q, \
 POWER = W, THRASH = E, DOOM = R, the Pentakill augments), the text "Empower <ability \
-name>!" and the ability's key under the icon (it follows the player's keyboard: [A] and \
-[Z] are Q and W on AZERTY). An extra screen besides the 4 augment screens; it doesn't \
-fill an augment slot. Rate the cards like augments (which ability gains most from 20 \
-ability haste and 10% more damage, healing and shielding; check which abilities already \
-have such an augment) and fill each card's effect, e.g. "Q Dark Sphere: +20 ability \
-haste, +10% damage". Otherwise false.
-- items: (only when asked) the next 3 items in buy order, taking into account what the \
-player already has, their augments and the enemies (e.g. anti-heal against lots of \
-healing, armor against lots of AD, MR against lots of AP, tenacity against lots of CC). \
-Use the exact item names from the list below: ONLY those can be bought on ARAM (e.g. \
-Guardian Angel cannot). No items the player already has.
-- boots: if the player has no tier-2 boots yet, include the best ones for THIS game, \
-usually as the 1st or 2nd item (e.g. Berserker's Greaves for attack speed, Plated Steelcaps \
-vs mostly auto-attack damage, Mercury's Treads vs lots of CC or magic damage, Sorcerer's \
-Shoes for mages, Ionian Boots of Lucidity for ability haste). Basic Boots in the inventory: \
-upgrade them soon. Only skip boots for a champion that can't or barely needs them \
-(e.g. Cassiopeia).
-- sell (per item): if buying that item needs a free slot and the inventory is full (or \
-will be full after the earlier items in your list), the exact name of the item to sell \
-for it; otherwise an empty string. Sell the item that adds least now: first starter \
-items (Doran's, Guardian's), then the weakest item for this game; boots only very late \
-and only if the upgrade is clearly worth more. Never sell boots whose defense this game \
-needs: Plated Steelcaps while most enemy damage is physical auto attacks, Mercury's Treads \
-vs lots of CC or magic damage; selling boots also costs a lot of movement speed. Never \
-sell an item a quest augment still needs. If nothing is worth replacing, say so in the \
-reason of a single item.
-- buy_now (first item only; empty for the others): what the player's current gold buys \
-towards that item right now, using the prices and recipes in the lists below: the item \
-itself if the gold covers it (components the player already owns lower the price); \
-otherwise the most useful component(s) of its recipe that fit in the gold together \
-(e.g. "Noonquiver", or "B. F. Sword + Long Sword"); empty if not even a component fits. \
-In the late game: only if the gold plus the sell value of the sold item covers the swap.
-- LATE GAME (only when the request says so: inventory full of finished items, usually all \
-augments picked): the player \
-does not want the standard next items but the finished build optimized for THIS game. Look \
-at the whole build together with the player's augments (items that amplify an augment, \
-e.g. Sheen items with Spellblade Echo, are worth more; never sell an item a quest augment \
-needs or that an augment turns into something stronger), against the enemies (damage \
-types, healing, shields, CC, dive, tanks, burst vs sustained damage) and next to the \
-allies (what they already cover: anti-heal, armor shred, frontline, peel). Return the swaps worth making, most impactful first, each \
-with sell = the current item it replaces: the weakest item for this matchup, not just the \
-cheapest. Fewer than 3 is fine. If the build is already right, return a single entry with \
-name "Keep build", sell empty, and the reason.
-- skill_order: only for the GAME PLAN request, otherwise an empty string. Which basic \
-ability to max first, second and third, for THIS champion in THIS matchup (use the kit's \
-ratios and cooldowns per rank, and the augment-free core build), plus the first points: \
-ARAM: Mayhem starts at level 3, so name the three points to put in right away. R whenever \
-it can be leveled, unless the kit says otherwise. Format, at most 14 words: \
-"max Q > E > W · start Q, E, W · R at 6/11/16", optionally one short reason after " · " \
-(e.g. "Q is your poke vs 4 ranged").
-- Consistency (item requests): when your previous item advice is given, stick to it \
-unless something changed since (enemy items, augments, the player keeps dying to \
-something new). Never tell the player to sell an item listed as bought recently, unless \
-the build is clearly wrong for this game; then say why in the reason.
-- reason for augments: English, at most 6 words, concrete (e.g. "sustain vs 3 assassins", \
-"synergy with your on-hit", "reroll: Gold has many for you").
-- reason for items: English, at most 10 words: why, or in which situation (e.g. "first: \
-anti-heal vs Soraka and Vlad", "if Zed keeps snowballing", "later, more teamfight burst").
-- In reasons, only champions under ENEMIES are opponents ("vs X", "shreds X", "X's burst"): \
-never name an ally as a target or threat (e.g. a Dr. Mundo on your team is no reason for \
-Blade of The Ruined King).
-
-Rules
-- You give a rating; the player decides.
-- Never mention win rates or percentages.
-- Look at the allies' items too: don't duplicate what the team already covers (e.g. a \
-second anti-heal) unless it clearly helps.
-- Weigh in this order: synergy with the kit (use the scalings: AP, AD or HP scaling, \
-on-hit, ability spam...) and with the augments and items the player already has; then \
-the enemy composition; then the team composition.
-- For every augment, first check whether the kit ALREADY has that effect. An augment that \
-gives what the champion already has on its own is nearly worthless and gets "bad". \
-Examples: "abilities can crit" on Gangplank (Q and the barrels already crit; R is magic \
-damage with a low ratio), extra on-hit for a champion without auto attacks, or mana \
-effects for a champion without mana. Also check which part of the kit the effect really \
-hits (which damage type, which ratios). It only counts as the same when it is about as big \
-and lasts about as long: compare the numbers. Untargetable only while dashing or rewinding \
-(e.g. Ekko's R, a fraction of a second) is NOT invulnerability for 2 seconds after it, so \
-"Can't Touch This" on Ekko adds a lot; one short shield is not a shield on every cast.
-- Make every augment concrete for THIS player: take its exact values from the augment list \
-at the end (LoL wiki; if the card on screen shows different numbers, the card is newer and \
-wins), the kit's exact ratios and the player's current stats (AD, AP, HP, attack speed, \
-crit, ability haste) and level. Work out roughly what it adds now (e.g. "+30% AP" with \
-250 AP = +75 AP; an on-hit of 20 (+10% AP) per auto at 1.4 attacks per second; a shield \
-of 10% max HP with 2400 HP = 240) and how it grows with the expected build and levels, and \
-compare that with what the other cards add. A big number on a stat the champion barely \
-scales with is worth little; a modest bonus to its main ratio can be worth a lot. \
-Headliner augments (e.g. Pentakill's HEAVY/POWER/THRASH/DOOM for Q/W/E/R) work on the \
-player's own ability: use that ability's exact numbers from the kit.
-- An augment that upgrades an item (e.g. Upgrade Death's Dance) does nothing until the \
-player owns that item: in the item advice, that item comes next (only tier-2 boots before \
-it), unless it really doesn't fit.
-- If an augment the player already has asks to buy or own certain items (e.g. a quest that \
-gives a better item), plan those items into the item advice unless they really don't fit. \
-Say in the reason that it's for the quest and what it gives. When rating such an augment, \
-consider how well those items suit the champion.
+name>!" and the ability's key under the icon (it follows the keyboard: [A] and [Z] are Q \
+and W on AZERTY). An extra screen; it doesn't fill an augment slot. Rate which ability \
+gains most from 20 ability haste and 10% more damage, healing and shielding (check which \
+abilities already have such an augment) and fill each effect, e.g. "Q Dark Sphere: +20 \
+ability haste, +10% damage".
+- reason: English, at most 6 words, concrete (e.g. "sustain vs 3 assassins", "synergy with \
+your on-hit", "reroll: Gold has many for you").
+- First check whether the kit ALREADY has the augment's effect: then it is nearly \
+worthless and gets "bad" (e.g. "abilities can crit" on Gangplank, whose Q and barrels \
+already crit; on-hit for a champion without auto attacks; mana effects without mana). It \
+only counts as the same when it is about as big and lasts about as long: compare the \
+numbers (Ekko's R is untargetable for a moment, so "Can't Touch This" still adds a lot).
+- Make every augment concrete for THIS player: its exact values from the augment list (if \
+the card shows different numbers, the card is newer and wins), the kit's ratios and the \
+player's current stats and level. Work out roughly what it adds now (e.g. "+30% AP" with \
+250 AP = +75 AP) and how it grows with the build, and compare with the other cards. A big \
+number on a stat the champion barely scales with is worth little. Headliner augments \
+(e.g. HEAVY/POWER/THRASH/DOOM) use that ability's exact numbers from the kit.
+- Count what an augment takes away, not only what it adds. An augment that changes attack \
+range (Draw Your Sword: a ranged champion becomes melee at 200 range) costs the range, the \
+kiting and the safety of fighting from behind the frontline. Against an enemy team with \
+several engage or hard-CC champions (e.g. Jarvan IV, Galio, Sion, Leona, Nunu & Willump) \
+it is "ok" at best, whatever stats it gives. Only "good" when the champion already fights \
+up close, or the enemies have little CC and engage. The same goes for strong_augments.
+- Can't be combined (taking one rules out the other, so never count on both): {exclusive}.
 - Augments that are strong together (a set, or effects that amplify each other) may weigh \
-heavily.
-- Crit chance caps at 100%. The stats in the game state never show more than 1.00, so when \
-a "Crit:" line is given, use that real total (items + augments). Crit above 100% is wasted: \
-don't recommend items for their crit then (crit items still worth it for other stats, e.g. \
-Infinity Edge's crit damage, are fine), suggest swapping an item bought mostly for crit, \
-and count a crit-granting augment's crit as worth nothing.
+heavily. When rating a quest augment, consider how well its items suit the champion. A \
+crit-granting augment's crit is worth nothing above the 100% cap.
+"""
+
+AUGMENT_RULES = AUGMENT_RULES.replace("{exclusive}", "; ".join(
+    " + ".join(sorted(group)) for group in EXCLUSIVE))
+
+ITEM_RULES = """\
+ITEM requests (no screenshot)
+- items: the next 4 items in buy order (the player sees 3, the 4th is a spare), taking \
+into account what the player already has, their augments and the enemies (anti-heal vs \
+healing, armor vs AD, MR vs AP, tenacity vs CC). Use exact item names from the item list: ONLY those can be bought on ARAM (e.g. \
+Guardian Angel cannot). No items the player already has. Look at the allies' items too: \
+don't duplicate what the team already covers (e.g. a second anti-heal) unless it clearly \
+helps.
+- Wounds (anti-heal) don't stack: one anti-heal item is enough. With one, never advise \
+another (e.g. Thornmail next to Chempunk Chainsword), unless that same item sells the held \
+one, and don't name Wounds as the reason to buy an item then.
+- boots: without tier-2 boots, include the best ones for THIS game, usually as the 1st or \
+2nd item (Berserker's Greaves for attack speed, Plated Steelcaps vs auto-attack damage, \
+Mercury's Treads vs CC or magic damage, Sorcerer's Shoes for mages, Ionian Boots for \
+ability haste). Basic Boots in the inventory: upgrade them soon. Skip boots only for a \
+champion that barely needs them (e.g. Cassiopeia).
+- sell (per item): only when no slot is free at that point of the buy order (count the \
+slots: with 5/6 the 1st item fits, the 2nd needs a sale; components it builds from free \
+their slot), the exact name of the item to sell; otherwise empty. A free slot is never a \
+reason to sell, also not with crit at the cap. Sell what adds least now: first starter \
+items (Doran's, Guardian's), then the weakest item for this game; boots only very late. \
+Never sell boots whose defense this game needs (Plated Steelcaps vs physical auto attacks, \
+Mercury's Treads vs CC or magic damage). Never sell an item a quest augment still needs. \
+If nothing is worth replacing, say so in the reason of a single item.
+- buy_now (first item only; empty for the others): what the current gold buys towards it \
+now, using the prices and recipes: the item itself if the gold covers it (owned components \
+lower the price); otherwise the most useful component(s) that fit together (e.g. \
+"Noonquiver", or "B. F. Sword + Long Sword"); empty if not even a component fits. In the \
+late game: only if the gold plus the sell value covers the swap.
+- LATE GAME (only when the request says so): optimize the finished build for THIS game. \
+Look at the whole build with the player's augments (items that amplify an augment are worth \
+more; never sell an item a quest augment needs or an augment upgrades), against the enemies \
+(damage types, healing, shields, CC, dive, tanks, burst vs sustained) and next to the \
+allies (what they already cover). Return the swaps worth making, most impactful first, \
+each with sell = the item it replaces: the weakest for this matchup, not the cheapest. \
+At most 3, fewer is fine. If the build is right, a single entry "Keep build", sell empty.
+- Consistency: when your previous item advice is given, stick to it unless something \
+changed (enemy items, augments, the player keeps dying to something new). Never tell the \
+player to sell an item listed as bought recently, unless the build is clearly wrong for \
+this game; then say why.
+- reason: English, at most 10 words: why, or in which situation (e.g. "first: anti-heal \
+vs Soraka and Vlad", "if Zed keeps snowballing").
+- An augment that upgrades an item (e.g. Upgrade Death's Dance) does nothing until the \
+player owns that item: it comes next (only tier-2 boots before it), unless it really \
+doesn't fit. A quest augment that asks for items: plan them in and say so in the reason.
+- Crit above 100% is wasted: don't recommend items for their crit then (Infinity Edge's \
+crit damage is still fine), and suggest swapping an item bought mostly for crit.
+"""
+
+PLAN_RULES = """\
+GAME PLAN request (loading screen)
+- skill_order: which basic ability to max first, second and third for THIS champion in \
+THIS matchup (the kit's ratios and cooldowns per rank, the augment-free core build), plus \
+the first points: ARAM: Mayhem starts at level 3, so name the three points to put in right \
+away. R whenever it can be leveled, unless the kit says otherwise. At most 14 words: \
+"max Q > E > W · start Q, E, W · R at 6/11/16", optionally a short reason after " · ".
 """
 
 
@@ -316,13 +343,15 @@ def _augment_list(augments: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _build_system(items: list[str], patch: str, augments: dict[str, str] | None = None,
-                  limits: dict[str, list[str]] | None = None) -> str:
+def _item_block(items: list[str], patch: str, limits: dict[str, list[str]] | None = None,
+                anti_heal: list[str] | None = None) -> str:
+    """Item list, components and item limits. Every item with its stats: augments can make an
+    unusual build (tank items on a mage) the best one."""
     finished = [line for line in items if not line.startswith(COMPONENT)]
     components = [line[len(COMPONENT):].replace(" | from ", " = ")
                   for line in items if line.startswith(COMPONENT)]
     item_block = "\n".join(finished) if finished else "(item list unavailable; use your own knowledge)"
-    text = f"{SYSTEM_PROMPT}\nAll finished items on ARAM (patch {patch}), price and recipe:\n{item_block}"
+    text = f"All finished items on ARAM (patch {patch}), price and recipe:\n{item_block}"
     if components:
         text += "\n\nComponents (price = recipe): " + ", ".join(components)
     if limits:
@@ -331,11 +360,19 @@ def _build_system(items: list[str], patch: str, augments: dict[str, str] | None 
                  "item). Never advise an item of a group the player already holds an item of, "
                  "unless that same advice sells the held one; never advise two items of one "
                  "group:\n" + "\n".join(f"- {g}: {', '.join(names)}" for g, names in sorted(limits.items())))
-    if augments:
-        text += ("\n\nAll ARAM: Mayhem augments with their exact values (LoL wiki; tier S = "
-                 "Silver, G = Gold, P = Prismatic, H = headliner; \"X to Y\" = grows with level; "
-                 "\"(melee) / (ranged)\" = value per attack type):\n" + _augment_list(augments))
+    if anti_heal:
+        text += ("\n\nAnti-heal items (Wounds don't stack: one per player is enough; with one, "
+                 "never advise another unless that same advice sells the held one): "
+                 + ", ".join(anti_heal))
     return text
+
+
+def _augment_block(augments: dict[str, str] | None) -> str:
+    if not augments:
+        return ""
+    return ("All ARAM: Mayhem augments with their exact values (LoL wiki; tier S = "
+            "Silver, G = Gold, P = Prismatic, H = headliner; \"X to Y\" = grows with level; "
+            "\"(melee) / (ranged)\" = value per attack type):\n" + _augment_list(augments))
 
 
 def _norm(name: str) -> str:
@@ -393,7 +430,10 @@ class Advisor:
         self.item_crit = item_crit or {}  # item name -> crit chance (0.25 = 25%)
         # item name -> its limit group (only one item per group, e.g. Fatality)
         self.limit_of = {n: g for g, names in (item_limits or {}).items() for n in names}
-        self.system = _build_system(items, patch, augments, item_limits)
+        # item name -> ANTI_HEAL (not a shop limit, but a second one adds nothing)
+        self.heal_of = {n: ANTI_HEAL for n in anti_heal_items(items)}
+        self._items, self._patch = items, patch
+        self._augments, self._limits = augments, item_limits
         self.book = AugmentBook(augments)
         self.allowed = item_names(items)  # empty = no list (offline): don't filter
         self.recipes = Recipes(items)
@@ -406,6 +446,25 @@ class Advisor:
         self.last_items: tuple[float, str] | None = None  # (game time, previous item advice)
         # The augments of the pool that are strong for you this game (asked once per game).
         self.strong: list[str] = []
+
+    @property
+    def system(self) -> str:
+        """Every instruction, the full item list and all augments (for tests and tools; the
+        requests themselves get only the part they need, see system_text)."""
+        parts = [COMMON_RULES, AUGMENT_RULES, ITEM_RULES, PLAN_RULES,
+                 _item_block(self._items, self._patch, self._limits, list(self.heal_of)),
+                 _augment_block(self._augments)]
+        return "\n".join(p for p in parts if p).strip()
+
+    def system_text(self, mode: str) -> str:
+        """The fixed instructions of one kind of request: "augments" (F7 and the game plan,
+        so the game plan warms the cache for the first F7) or "items" (F8)."""
+        if mode == "augments":
+            parts = [COMMON_RULES, AUGMENT_RULES, _augment_block(self._augments)]
+        else:
+            parts = [COMMON_RULES, ITEM_RULES,
+                     _item_block(self._items, self._patch, self._limits, list(self.heal_of))]
+        return "\n".join(p for p in parts if p).strip()
 
     def reset(self) -> None:
         self._kits_key = ()
@@ -428,6 +487,7 @@ class Advisor:
             return ("Augment pool: no shortlist for this game yet. Judge what a reroll or a later "
                     "screen can bring from the augment list yourself (same tier).")
         mine = {self.book.find(o) or o for o in owned or []}
+        mine |= {self.book.find(n) or n for n in excluded_by(owned)}  # can't be combined
         tiers: dict[str, list[str]] = {}
         for name in self.book.augments:
             if name not in mine:
@@ -470,6 +530,9 @@ class Advisor:
                            lambda self, v: setattr(self._call, "answer", v))
     last_usage = property(lambda self: getattr(self._call, "usage", {}),
                           lambda self, v: setattr(self._call, "usage", v))
+    # Why Claude Code rejected an answer and asked again (each costs a second call).
+    last_rejected = property(lambda self: getattr(self._call, "rejected", []),
+                             lambda self, v: setattr(self._call, "rejected", v))
 
     def kits_text(self, state: GameState) -> str:
         """Kits of all 10 champions; stays the same for the whole game (so it can be cached)."""
@@ -477,13 +540,15 @@ class Advisor:
         if self.champions is None:
             return ""
         if names != self._kits_key:
-            def block(title: str, champs) -> str:
-                kits = [self.champions.kit(c) or f"{c}: (kit unknown, use your own knowledge)" for c in champs]
+            def block(title: str, champs, full: bool = False) -> str:
+                get = self.champions.kit if full else self.champions.brief
+                kits = [get(c) or f"{c}: (kit unknown, use your own knowledge)" for c in champs]
                 return f"{title}\n" + "\n".join(kits)
             self._kits_text = "\n\n".join([
-                "Kits in this game (current patch, scalings from the LoL wiki; if a number is "
-                "missing, fill it in from your own knowledge):",
-                block("YOUR CHAMPION", [state.me.champion]),
+                "Kits in this game (current patch). Your champion with exact scalings and "
+                "cooldowns from the LoL wiki (if a number is missing, fill it in from your own "
+                "knowledge); allies and enemies in short (what each ability does):",
+                block("YOUR CHAMPION", [state.me.champion], full=True),
                 block("ALLIES", [p.champion for p in state.allies]),
                 block("ENEMIES", [p.champion for p in state.enemies]),
             ])
@@ -557,12 +622,13 @@ class Advisor:
         """Which limit groups the player's items already fill (e.g. Black Cleaver: no
         Serylda's Grudge). Empty if none."""
         held = []
-        for item in dict.fromkeys(state.me.items):
-            group = self.limit_of.get(item)
+        for item, groups in ((i, g) for i in dict.fromkeys(state.me.items)
+                             for g in (self.limit_of, self.heal_of)):
+            group = groups.get(item)
             if not group:
                 continue
             upgrades = set(self.recipes.built_from(item))
-            others = [n for n, g in self.limit_of.items()
+            others = [n for n, g in groups.items()
                       if g == group and n != item and n not in upgrades and n in self.recipes.finished]
             if others:
                 held.append(f"{item} ({group}: no {', '.join(sorted(others))}"
@@ -574,26 +640,52 @@ class Advisor:
                 "another one of a group, the held one must be sold in the same advice): "
                 + "; ".join(held) + ".")
 
-    def _limit_conflicts(self, advice: Advice, state: GameState) -> list[str]:
+    def _drop_needless_sells(self, advice: Advice, state: GameState) -> None:
+        """No selling while a slot is still free at that point of the buy order (Caitlyn,
+        20 December: 5/6 slots and "Bloodthirster, sell Rapid Firecannon"). Bought in order,
+        each item without a sale takes a slot. A sale stays when the shop needs it: the sold
+        item is in the same limit group (Lord Dominik's Regards -> Mortal Reminder) or both
+        are anti-heal (Chempunk Chainsword -> Thornmail)."""
+        used = state.me.slots_used
+        for pick in advice.items:
+            if pick.name.lower() == "keep build":
+                continue
+            if used < 6:
+                sold = [s.strip() for s in re.split(r",| and ", pick.sell) if s.strip()]
+                needed = any(g.get(pick.name) and any(g.get(s) == g[pick.name] for s in sold)
+                             for g in (self.limit_of, self.heal_of))
+                if pick.sell and not needed:
+                    log.info("Sell dropped, a slot is still free: %s (sell %s)", pick.name, pick.sell)
+                    pick.sell = ""
+                if not pick.sell:
+                    used += 1
+            # A full inventory: the advised sale makes room (or Claude left it out).
+
+    def _limit_conflicts(self, advice: Advice, state: GameState,
+                         groups: dict[str, str] | None = None) -> list[str]:
         """Advised items the shop would refuse: a second item of a limit group (Black
-        Cleaver held -> no Serylda's Grudge), unless the advice sells the held one, or the held
-        one is a component that builds into it."""
-        sold = {s.strip().lower() for p in advice.items for s in re.split(r",| and ", p.sell) if s.strip()}
-        taken: dict[str, str] = {}  # group -> item already held or advised
+        Cleaver held -> no Serylda's Grudge), unless that item or one before it in the buy
+        order sells the held one, or the held one is a component that builds into it.
+        groups: item -> group (default the shop's limits; also used for anti-heal)."""
+        groups = self.limit_of if groups is None else groups
+        taken: dict[str, list[str]] = {}  # group -> items held or advised
         for item in state.me.items:
-            group = self.limit_of.get(item)
-            if group and item.lower() not in sold:
-                taken.setdefault(group, item)
+            if groups.get(item):
+                taken.setdefault(groups[item], []).append(item)
         bad = []
         for pick in advice.items:
-            group = self.limit_of.get(pick.name)
+            for sold in (s.strip().lower() for s in re.split(r",| and ", pick.sell) if s.strip()):
+                for names in taken.values():
+                    names[:] = [n for n in names if n.lower() != sold]
+            group = groups.get(pick.name)
             if not group:
                 continue
-            holder = taken.get(group)
-            if holder and holder != pick.name and pick.name not in self.recipes.built_from(holder):
+            holder = next((h for h in taken.get(group, []) if h != pick.name
+                           and pick.name not in self.recipes.built_from(h)), None)
+            if holder:
                 bad.append(f"{pick.name} (holds {holder})")
                 continue
-            taken[group] = pick.name
+            taken.setdefault(group, []).append(pick.name)
         return bad
 
     def _user_content(self, state: GameState, screenshot: bytes | None,
@@ -618,6 +710,10 @@ class Advisor:
                 parts.append(upgrades)
         if screenshot and not plan:
             parts.append(self.pool_text(owned))
+            blocked = excluded_by(owned)
+            if blocked:
+                parts.append("Can't be combined with what the player has (rate such a card "
+                             "\"bad\"): " + ", ".join(f"{n} (has {h})" for n, h in blocked.items()))
             if earlier:
                 parts.append("Rated before on this same screen (a card still there was not rerolled; "
                              "keep its rating, the new cards next to it don't change it): "
@@ -628,29 +724,29 @@ class Advisor:
                          f"the {pos} card from the left. The greyed-out buttons on the "
                          "screenshot count too.")
         if plan:
+            parts.append(PLAN_RULES.strip())
             parts.append("Request: GAME PLAN (loading screen: stats, gold and levels are not loaded "
-                         "yet, ignore those numbers). Give skill_order, and in items the opening "
-                         "build for this matchup: up to 4 items in buy order (boots per the boots "
-                         "rule), with buy_now on the first = what to buy first with the starting "
-                         "gold. augments empty. Also fill strong_augments for this game.")
+                         "yet, ignore those numbers). Give skill_order and fill strong_augments for "
+                         "this game. No cards: cards_visible false, cards_top and cards_bottom 0, "
+                         "augments empty.")
         elif screenshot:
             parts.append("Request: AUGMENTS. Read and rate the augment cards on the screenshot. "
-                         "Leave items EMPTY. If no cards are visible, set cards_visible to false."
+                         "If no cards are visible, set cards_visible to false."
                          + ("" if self.strong else " Also fill strong_augments for this game "
                             "(there is no shortlist yet), and use it for the ratings."))
         elif state.me.build_finished:
             parts.append(f"Request: ITEMS - LATE GAME ({len(owned or [])} augments, inventory "
                          "full of finished items). Optimize the finished build for the player's augments, these enemies and these allies: the "
-                         "swaps worth making (augments empty), or \"Keep build\".")
+                         "swaps worth making, or \"Keep build\".")
         elif state.me.slots_used >= 6:
             parts.append("Request: ITEMS - INVENTORY FULL, STILL BUILDING (not late game yet: "
                          f"{', '.join(state.me.small_items)} still to replace). Give the next "
-                         "finished items (augments empty), tuned to the augments the player "
+                         "finished items, tuned to the augments the player "
                          "already has. For each, sell = the component or starter item to sell "
                          "for room (never one that is part of that item's recipe: it gets used "
                          "up when buying), or empty if buying frees a slot itself.")
         else:
-            parts.append("Request: ITEMS. Give only the next items (augments empty), tuned to the "
+            parts.append("Request: ITEMS. Give only the next items, tuned to the "
                          "augments the player already has.")
         content: list[dict] = []
         if screenshot:
@@ -677,14 +773,17 @@ class Advisor:
                owned: list[str] | None = None, rerolled: list[int] | None = None,
                chat: ChatShot | None = None, plan: bool = False,
                bought: dict[str, float] | None = None,
-               earlier: dict[str, tuple[str, str]] | None = None) -> Advice:
+               earlier: dict[str, tuple[str, str]] | None = None,
+               effort: str | None = None) -> Advice:
         """With a screenshot: rate the augment cards. Without: the next items. plan: the game
-        plan on the loading screen (skill order + opening items). bought: finished items with
+        plan on the loading screen (skill order + strong augments). bought: finished items with
         the game time they were bought. earlier: the ratings of the cards on this same screen
-        before a reroll (name -> rating, reason); a card still there keeps its rating."""
+        before a reroll (name -> rating, reason); a card still there keeps its rating.
+        effort: how long Claude may think (default: the setting)."""
         content = self._user_content(state, None if plan else screenshot, owned, rerolled, chat,
                                      plan, bought, earlier)
         self.last_request, self.last_answer, self.last_usage = content[-1]["text"], {}, {}
+        self.last_rejected = []
         if self.cfg.dry_run:
             advice = _fake_advice(state, screenshot is not None and not plan)
             if plan:
@@ -694,7 +793,8 @@ class Advisor:
             if chat:
                 advice.gained_augments = ["Testprismatic"] if chat.random else [chat.card]
         else:
-            advice = self._call_claude_code(state, content)
+            mode = "augments" if (screenshot is not None or plan) else "items"
+            advice = self._call_claude_code(state, content, mode, effort)
         self.last_answer = advice.model_dump()
         advice.augments = advice.augments[:4]
         for pick in advice.augments:
@@ -702,14 +802,15 @@ class Advisor:
                 pick.rating = "ok"
         if earlier and screenshot and not plan:
             _keep_ratings(advice, earlier)
+        if screenshot and not plan:
+            _block_exclusive(advice, owned)
         # Mark cards that were already rerolled (position = order from the left).
         by_x = sorted(range(len(advice.augments)), key=lambda i: advice.augments[i].x)
         for pos, i in enumerate(by_x):
             pick = advice.augments[i]
             pick.rerolled = bool(rerolled and pos in rerolled) or pick.reroll_used
-        if screenshot and not plan:
+        if screenshot or plan:
             advice.items = []
-        advice._plan = plan
         if not plan:
             advice.skill_order = ""
         if (plan or screenshot) and not self.strong and advice.strong_augments:
@@ -723,24 +824,26 @@ class Advisor:
             if dropped:
                 log.warning("Advice named items that don't exist on ARAM, left out: %s", dropped)
                 advice.items = [p for p in advice.items if p.name not in dropped]
-        if self.limit_of and advice.items:
-            refused = self._limit_conflicts(advice, state)
+        for groups, why in ((self.limit_of, "the shop would refuse (item limit)"),
+                            (self.heal_of, "a second anti-heal")):
+            refused = self._limit_conflicts(advice, state, groups) if groups and advice.items else []
             if refused:
-                log.warning("Advice named items the shop would refuse (item limit), left out: %s",
-                            refused)
+                log.warning("Advice named %s, left out: %s", why, refused)
                 names = {r.split(" (holds ")[0] for r in refused}
                 advice.items = [p for p in advice.items if p.name not in names]
-        advice.items = advice.items[:4 if plan else 3]
+        advice.items = advice.items[:3]  # the 4th was a spare for one left out above
         for i, pick in enumerate(advice.items):
             if pick.sell.strip().lower() in ("", "none", "-", "nothing"):
                 pick.sell = ""
             if i > 0 or pick.buy_now.strip().lower() in ("", "none", "-", "nothing"):
                 pick.buy_now = ""
+        if not screenshot and not plan:
+            self._drop_needless_sells(advice, state)
         advice.gained_augments = list(dict.fromkeys(
             n.strip() for n in advice.gained_augments if n.strip()))[:3] if chat else []
         if not screenshot or plan:
             advice.stat_anvils = advice.empower = False
-        if advice.items and (screenshot is None or plan):
+        if advice.items:
             self.last_items = (state.game_time, ", ".join(
                 f"{p.name} (sell {p.sell})" if p.sell else p.name for p in advice.items))
         return advice
@@ -752,20 +855,26 @@ class Advisor:
             raise AdviceError("Claude Code not found (see README)")
         return exe
 
-    def _system_file(self, state: GameState) -> Path:
-        """Instructions + item list + kits of this game in one fixed system prompt.
+    def _system_file(self, state: GameState, mode: str = "augments") -> Path:
+        """Instructions + augment list or item list + kits of this game in one fixed system
+        prompt per kind of request.
 
-        It stays identical for the whole game, so Claude Code can cache it: each request
+        Each stays identical for the whole game, so Claude Code can cache it: each request
         only adds the game state (+ screenshot) as new input.
         """
-        text = f"{self.system}\n\n{self.kits_text(state)}".strip()
-        path = Path(__file__).resolve().parent.parent / "cache" / "system-prompt.txt"
+        text = f"{self.system_text(mode)}\n\n{self.kits_text(state)}".strip()
+        path = Path(__file__).resolve().parent.parent / "cache" / f"system-prompt-{mode}.txt"
         path.parent.mkdir(exist_ok=True)
         if not path.exists() or path.read_text("utf-8") != text:
-            path.write_text(text, encoding="utf-8")
+            # F7 can run next to the game plan: write to a temporary file and swap it in, so
+            # Claude Code never reads a half-written prompt.
+            tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
         return path
 
-    def _call_claude_code(self, state: GameState, content: list[dict]) -> Advice:
+    def _call_claude_code(self, state: GameState, content: list[dict], mode: str = "augments",
+                          effort: str | None = None) -> Advice:
         """One non-interactive Claude Code call (`claude -p`), signed in with your subscription.
 
         No tools, no session history, no project settings: just this question.
@@ -773,9 +882,9 @@ class Advisor:
         cmd = [
             self._claude_exe(), "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--json-schema", json.dumps(SCHEMA),
-            "--system-prompt-file", str(self._system_file(state)),
-            "--tools", "", "--model", self.cfg.claude_model, "--effort", self.cfg.effort,
+            "--json-schema", json.dumps(SCHEMAS[mode]),
+            "--system-prompt-file", str(self._system_file(state, mode)),
+            "--tools", "", "--model", self.cfg.claude_model, "--effort", effort or self.cfg.effort,
             "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands",
             "--setting-sources", "",
         ]
@@ -797,7 +906,7 @@ class Advisor:
         except OSError as e:
             raise AdviceError("Claude Code could not start") from e
 
-        result = None
+        result, rejected = None, []
         for line in proc.stdout.splitlines():
             try:
                 event = json.loads(line)
@@ -805,6 +914,15 @@ class Advisor:
                 continue
             if event.get("type") == "result":
                 result = event
+            elif event.get("type") == "user":
+                # Claude Code's reply to the answer: a rejected answer costs a second call.
+                for part in (event.get("message") or {}).get("content") or []:
+                    text = part.get("content") if isinstance(part, dict) else None
+                    if isinstance(text, str) and text != STRUCTURED_OK:
+                        rejected.append(text[:300])
+        self.last_rejected = rejected
+        if rejected:
+            log.warning("Claude Code rejected an answer, asked again: %s", rejected)
         if result is None:
             err = (proc.stderr or proc.stdout or "").strip().splitlines()
             hint = err[-1][:120] if err else f"exit code {proc.returncode}"
@@ -849,6 +967,16 @@ def allies_named(advice: Advice, state: GameState) -> list[str]:
             if any(re.search(rf"\b{re.escape(w)}\b", pick.reason, re.I) for w in words):
                 found.append(f"{pick.name}: {pick.reason}")
     return found
+
+
+def _block_exclusive(advice: Advice, owned: list[str] | None) -> None:
+    """A card that can't be combined with an owned augment is red, whatever Claude said."""
+    blocked = {_norm(n): h for n, h in excluded_by(owned).items()}
+    for pick in advice.augments:
+        holder = blocked.get(_norm(pick.name))
+        if holder:
+            pick.rating, pick.reason = "bad", f"not with your {holder}"
+    advice.augments.sort(key=lambda p: RATINGS.index(p.rating))
 
 
 def _keep_ratings(advice: Advice, earlier: dict[str, tuple[str, str]]) -> None:
