@@ -170,7 +170,7 @@ Update later with `git pull`.
 | `overlay_anchor` | `top-center` (default, centred at the top of the screen), `top-left` (in the top left corner, level with the KDA on the right) or `top-right` (use `overlay_y` 46 to sit just below your KDA and FPS/ms) |
 | `overlay_x`, `overlay_y` | Distance from the screen edge (not used with `top-center`) and from the top. `overlay_y` is in pixels on a 1080p screen and scales with your resolution; higher = lower on your screen |
 | `overlay_width`, `font_size`, `overlay_opacity` | Size and transparency |
-| `claude_model` | `sonnet` (default, lighter on your limits) or `opus` |
+| `claude_model` | `sonnet` (default, lighter on your limits) or `opus`, or a fixed version such as `claude-opus-5-5` |
 | `effort` | `low` = fastest (default), `medium`/`high` = more thorough but slower |
 | `effort_dead` | `medium` (default): used instead of `effort` when you have the time: for the first augment choice, and while you stay dead for at least 20 more seconds. Set it to the same as `effort` to turn this off |
 | `game_plan` | `true` (default): skill order on the loading screen, and the strong augments for your champion; `false` = only on F7/F8 |
